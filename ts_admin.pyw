@@ -371,6 +371,39 @@ def save_profiles(profiles: list):
                                       ensure_ascii=False), encoding="utf-8")
 
 
+def choose(parent, title, text, options):
+    """Saját kérdőablak megnevezett gombokkal. A választott gomb
+    sorszámát adja vissza, vagy None-t, ha bezárták az ablakot."""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.transient(parent)
+    win.resizable(False, False)
+    result = {"v": None}
+    frm = ttk.Frame(win, padding=16)
+    frm.pack(fill="both", expand=True)
+    ttk.Label(frm, text=text, justify="left", wraplength=420).pack(
+        anchor="w", pady=(0, 14))
+    row = ttk.Frame(frm)
+    row.pack(anchor="e")
+
+    def pick(i):
+        result["v"] = i
+        win.destroy()
+
+    for i, label in enumerate(options):
+        ttk.Button(row, text=label, command=lambda i=i: pick(i)).pack(
+            side="left", padx=4)
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_width()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() -
+                                win.winfo_height()) // 3
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+    win.grab_set()
+    parent.wait_window(win)
+    return result["v"]
+
+
 class ProfileDialog(tk.Toplevel):
     FIELDS = [
         ("name", "Profil neve"),
@@ -506,8 +539,8 @@ class ProfileDialog(tk.Toplevel):
     def _delete(self):
         if self.current is None or not self.profiles:
             return
-        if not messagebox.askyesno("Törlés", "Biztosan törlöd ezt a "
-                                   "profilt?", parent=self):
+        if choose(self, "Törlés", "Biztosan törlöd ezt a profilt?",
+                  ["Törlés", "Mégse"]) != 0:
             return
         del self.profiles[self.current]
         self.current = None
@@ -1021,8 +1054,6 @@ class App(tk.Tk):
         if auto:
             self.profile_var.set(auto["name"])
             self.after(500, self._connect)
-        elif not self.profiles and not own_installed(self.own):
-            self.after(300, self._first_start)
 
     # ---- háttérszál ---------------------------------------------------
     def _worker(self):
@@ -1117,6 +1148,7 @@ class App(tk.Tk):
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        self._build_welcome(tf)
         self.tree.tag_configure("channel", font=("TkDefaultFont", 9, "bold"))
         self.tree.tag_configure("spacer", foreground="#888")
         self.tree.tag_configure("away", foreground="#999")
@@ -1461,14 +1493,15 @@ class App(tk.Tk):
     def _own_license_ok(self) -> bool:
         if self.own.get("license_accepted"):
             return True
-        ok = messagebox.askyesno(
-            "TeamSpeak licenc",
+        ok = choose(
+            self, "TeamSpeak licenc",
             "A TeamSpeak 3 szervert a TeamSpeak Systems GmbH adja ki. "
             "Licenc nélkül, nem kereskedelmi célra ingyenesen használható "
             "legfeljebb 32 férőhellyel és 1 virtuális szerverrel.\n\n"
             "A teljes licencszöveg telepítés után a szerver mappájában "
             "található (LICENSE fájl), illetve: teamspeak.com\n\n"
-            "Elfogadod a TeamSpeak szerver licencfeltételeit?", parent=self)
+            "Elfogadod a TeamSpeak szerver licencfeltételeit?",
+            ["Elfogadom", "Mégse"]) == 0
         if ok:
             self.own["license_accepted"] = True
             save_own(self.own)
@@ -1723,6 +1756,7 @@ class App(tk.Tk):
             self.refresh_count = 0
             self.status.config(text=f"Kapcsolódva: {prof['name']} "
                                "(láthatatlanul)", foreground="#070")
+            self.welcome.place_forget()
             self.btn_disconnect.config(state="normal")
             self._refresh()
 
@@ -1749,27 +1783,69 @@ class App(tk.Tk):
         self.status.config(text=text, foreground="#a00")
         self.btn_connect.config(state="normal")
         self.btn_disconnect.config(state="disabled")
+        self.clients, self.channels = {}, []
+        self.tree.delete(*self.tree.get_children())
+        self.server_label.config(text="")
+        self.count_label.config(text="")
+        self._show_welcome()
 
-    def _first_start(self):
-        ans = messagebox.askyesnocancel(
-            APP_NAME, "Üdv! Mit szeretnél?\n\n"
-            "Igen = egy meglévő szervert kezelni (profil létrehozása)\n"
-            "Nem = saját szervert indítani ezen a gépen", parent=self)
-        if ans is True:
+    def _build_welcome(self, parent):
+        """Kezdőpanel az üres lista helyén: itt választod ki, mivel kezdesz."""
+        style = ttk.Style(self)
+        style.configure("Big.TButton", font=("TkDefaultFont", 11),
+                        padding=(18, 14))
+        self.welcome = ttk.Frame(parent, padding=24, relief="groove")
+        ttk.Label(self.welcome, text="Mit szeretnél csinálni?",
+                  font=("TkDefaultFont", 14, "bold")).pack(pady=(0, 4))
+        ttk.Label(self.welcome, foreground="#555", justify="center",
+                  text="Mindkettő benne van a programban: bármikor válthatsz,"
+                       "\nés egyszerre is használhatod őket.").pack(
+            pady=(0, 16))
+        row = ttk.Frame(self.welcome)
+        row.pack()
+        ttk.Button(row, style="Big.TButton", command=self._welcome_existing,
+                   text="Meglévő szerver kezelése\n(ahol admin vagy, "
+                        "láthatatlanul)").pack(side="left", padx=8)
+        ttk.Button(row, style="Big.TButton", command=self._welcome_own,
+                   text="Saját szerver a gépemen\n(max. 12 fő, ingyenes)"
+                   ).pack(side="left", padx=8)
+        self.welcome_hint = ttk.Label(self.welcome, foreground="#555",
+                                      justify="center", text="")
+        self._show_welcome()
+
+    def _show_welcome(self):
+        if self.profiles:
+            self.welcome_hint.config(
+                text="Mentett szerverhez: válaszd ki fent a listából, és "
+                     "kattints a Csatlakozás gombra.")
+            self.welcome_hint.pack(pady=(14, 0))
+        else:
+            self.welcome_hint.pack_forget()
+        self.welcome.place(relx=0.5, rely=0.42, anchor="center")
+
+    def _welcome_existing(self):
+        if self.profiles and self.profile_var.get():
+            self._connect()
+        else:
             self._open_profiles()
-        elif ans is False:
-            self.nb.select(self.nb.index("end") - 1)
+
+    def _welcome_own(self):
+        self.nb.select(self.nb.index("end") - 1)
+
+    def _choose(self, title, text, options):
+        return choose(self, title, text, options)
 
     def _on_close(self):
         if own_running(self.own) and not self.own_busy:
-            ans = messagebox.askyesnocancel(
-                APP_NAME, "A saját szervered fut.\n\nLeállítsam?\n\n"
-                "Igen = leállítás és kilépés\n"
-                "Nem = fusson tovább a háttérben (a DuckDNS cím ilyenkor nem "
-                "frissül)", parent=self)
-            if ans is None:
+            ans = self._choose(
+                APP_NAME, "A saját szervered még fut. Mi legyen vele?\n\n"
+                "Ha tovább fut, a haverok továbbra is be tudnak lépni, de az "
+                "állandó (DuckDNS) cím addig nem frissül, amíg újra el nem "
+                "indítod ezt a programot.",
+                ["Leállítás és kilépés", "Fusson tovább, kilépés", "Mégse"])
+            if ans is None or ans == 2:
                 return
-            if ans:
+            if ans == 0:
                 if self.query:
                     try:
                         self.query.close()
@@ -2179,8 +2255,8 @@ class App(tk.Tk):
         sel = self.ban_tree.selection()
         if not sel or not self.query:
             return
-        if not messagebox.askyesno(APP_NAME, "Feloldod a kijelölt bant?",
-                                   parent=self):
+        if choose(self, APP_NAME, "Feloldod a kijelölt bant?",
+                  ["Feloldás", "Mégse"]) != 0:
             return
         q, banid = self.query, sel[0]
 
