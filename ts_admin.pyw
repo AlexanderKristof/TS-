@@ -318,6 +318,34 @@ def connect(profile: dict, password: str) -> TSQuery:
     return q
 
 
+class StealthQuery:
+    """Lopakodó mód: nem marad bent a szerveren. Minden feladathoz (frissítés,
+    üzenet, áthelyezés…) csak egy pillanatra lép be, utána azonnal kilép,
+    így a szerver kliensszámlálójában szinte soha nem látszik."""
+
+    def __init__(self, profile: dict, password: str):
+        self.profile = profile
+        self.password = password
+        self.q = None
+
+    def cmd(self, *args, **kwargs):
+        if self.q is None:
+            self.q = connect(self.profile, self.password)
+        try:
+            return self.q.cmd(*args, **kwargs)
+        except (OSError, ConnectionError, TimeoutError):
+            self.release()
+            raise
+
+    def release(self):
+        if self.q is not None:
+            q, self.q = self.q, None
+            q.close()
+
+    def close(self):
+        self.release()
+
+
 # ---------------------------------------------------------------------------
 # Segédfüggvények
 # ---------------------------------------------------------------------------
@@ -390,7 +418,7 @@ DEFAULT_PROFILE = {
     "name": "Új szerver", "host": "", "protocol": "raw", "query_port": 10011,
     "server_port": 9987, "server_id": "", "username": "", "password": "",
     "save_password": False, "nickname": "", "autoconnect": False,
-    "own": False,
+    "own": False, "stealth": False,
 }
 
 
@@ -505,6 +533,16 @@ class ProfileDialog(tk.Toplevel):
                         "program elindul (mentett jelszó kell)",
                         variable=self.autoconnect).grid(
             row=len(self.FIELDS) + 3, column=0, columnspan=2, sticky="w")
+        self.stealth = tk.BooleanVar()
+        ttk.Checkbutton(right, text="Lopakodó mód: nem marad bent, csak "
+                        "frissítéskor lép be egy pillanatra (nem növeli a "
+                        "kliensszámot)", variable=self.stealth).grid(
+            row=len(self.FIELDS) + 4, column=0, columnspan=2, sticky="w")
+        ttk.Label(right, foreground="#666", wraplength=380, justify="left",
+                  text="Lopakodó módban minden frissítés egy rövid belépés a "
+                       "szerver naplójában – állíts 10–15 mp-es frissítést."
+                  ).grid(row=len(self.FIELDS) + 5, column=0, columnspan=2,
+                         sticky="w")
         ttk.Label(right, foreground="#666", wraplength=380, justify="left",
                   text="raw = 10011-es port, ssh = 10022-es port. A szerver "
                        "portja az, amit a könyvjelzőben látsz a cím után "
@@ -512,7 +550,7 @@ class ProfileDialog(tk.Toplevel):
                        "csatlakozáskor megkérdezi a program.").grid(
             row=len(self.FIELDS) + 1, column=0, columnspan=2, sticky="w")
         ttk.Button(right, text="Mentés és bezárás", command=self._save).grid(
-            row=len(self.FIELDS) + 4, column=1, sticky="e", pady=(10, 0))
+            row=len(self.FIELDS) + 6, column=1, sticky="e", pady=(10, 0))
 
         self._refresh_list()
         if self.profiles:
@@ -541,6 +579,7 @@ class ProfileDialog(tk.Toplevel):
             p[key] = val
         p["save_password"] = self.save_pw.get()
         p["autoconnect"] = self.autoconnect.get()
+        p["stealth"] = self.stealth.get()
         if p["autoconnect"]:
             for other in self.profiles:
                 if other is not p:
@@ -555,6 +594,7 @@ class ProfileDialog(tk.Toplevel):
             var.set(str(p.get(key, "")))
         self.save_pw.set(bool(p.get("save_password")))
         self.autoconnect.set(bool(p.get("autoconnect")))
+        self.stealth.set(bool(p.get("stealth")))
 
     def _on_select(self, _e):
         sel = self.listbox.curselection()
@@ -1109,6 +1149,14 @@ class App(tk.Tk):
                 self.results.put((ok, res))
             except Exception as e:  # noqa: BLE001
                 self.results.put((fail, e))
+            finally:
+                # lopakodó módban a feladat végén azonnal kilépünk
+                release = getattr(self.query, "release", None)
+                if release:
+                    try:
+                        release()
+                    except Exception:
+                        pass
 
     def bg(self, fn, ok=None, fail=None):
         self.jobs.put((fn, ok, fail or self._show_error))
@@ -1789,18 +1837,29 @@ class App(tk.Tk):
         self.status.config(text="Csatlakozás…", foreground="#a60")
         self.btn_connect.config(state="disabled")
 
+        stealth = bool(prof.get("stealth"))
+
         def job():
             q = connect(prof, pw)
             groups = {g["sgid"]: g["name"]
                       for g in q.cmd("servergrouplist")}
+            if stealth:
+                q.close()
+                q = StealthQuery(prof, pw)
             return q, groups
 
         def ok(res):
             self.query, self.groups = res
             self.profile = prof
             self.refresh_count = 0
+            mode = "lopakodó mód" if stealth else "láthatatlanul"
+            try:
+                if stealth and int(self.interval.get()) < 10:
+                    self.interval.set(10)
+            except (tk.TclError, ValueError):
+                pass
             self.status.config(text=f"Kapcsolódva: {prof['name']} "
-                               "(láthatatlanul)", foreground="#070")
+                               f"({mode})", foreground="#070")
             self.welcome.place_forget()
             self.btn_disconnect.config(state="normal")
             self._refresh()

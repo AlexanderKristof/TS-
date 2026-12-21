@@ -62,6 +62,7 @@ A jelszót csak akkor menti el a program, ha bepipálod a mentést. A mentett je
 ## Jó tudni
 
 - **Láthatóság:** a sima felhasználók nem látnak téged. A többi admin bekapcsolhatja a kliensében a ServerQuery-kliensek megjelenítését, és a szerver naplója is rögzíti a belépést.
+- **Lopakodó mód:** a profilban bekapcsolhatod. Ilyenkor a program nem marad bent a szerveren, csak frissítéskor és műveleteknél lép be egy pillanatra, így a szerver kliensszámlálójában („Current Clients”) szinte soha nem látszol. Cserébe minden frissítés egy rövid belépésként kerül a szervernaplóba, ezért ebben a módban a program legalább 10 másodperces frissítést állít be.
 - **Üzenetek feladója:** ha üzenetet vagy poke-ot küldesz, a címzett látja a beállított megjelenő nevedet.
 - **Flood-védelem:** ha a frissítés túl sűrű, a szerver ideiglenesen kitilthatja az IP-det. Az alapértelmezett 5 másodperc általában jó, és lassabbra is állíthatod.
 - **Jogosultságok:** csak azt tudod megcsinálni, amire a query fiókodnak joga van.
