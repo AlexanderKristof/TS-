@@ -21,6 +21,10 @@ A program a szerver admin felületén (ServerQuery) keresztül csatlakozik, ezé
 - **Napló:** a szervernapló utolsó 100 sora.
 - **Szerver fül:** a szerver adatai és üzenet küldése mindenkinek.
 - **Több szerverprofil:** ha több szerveren is admin vagy, mindegyiknek külön profilja lehet.
+- **Automatikus csatlakozás:** ha egy profilnál bepipálod, a program indításkor magától csatlakozik.
+- **Saját szerver:** egy kattintással TeamSpeak szervert futtathatsz a saját gépeden (lásd lent).
+
+Minden része ingyenes: a program, a Python, a TeamSpeak 3 szerver (otthoni, nem kereskedelmi használatra, legfeljebb 32 fővel) és a DuckDNS is.
 
 ## Telepítés (Windows)
 
@@ -62,3 +66,56 @@ A jelszót csak akkor menti el a program, ha bepipálod a mentést. A mentett je
 - **Flood-védelem:** ha a frissítés túl sűrű, a szerver ideiglenesen kitilthatja az IP-det. Az alapértelmezett 5 másodperc általában jó, és lassabbra is állíthatod.
 - **Jogosultságok:** csak azt tudod megcsinálni, amire a query fiókodnak joga van.
 - **Ha nem tudsz csatlakozni:** valószínűleg a szerver kívülről nem engedi a query portot. Ezt a tulajdonos vagy a tárhelyszolgáltató tudja megnyitni.
+
+## Saját szerver a gépeden
+
+A **Saját szerver** fülön:
+
+1. **Letöltés és telepítés.** A program a hivatalos TeamSpeak oldalról letölti a szervert (kb. 10 MB) a `TS Admin szerver` mappába, a felhasználói mappádon belül. A licencet egyszer el kell fogadnod.
+2. **Beállítások.** Megadhatod:
+   - a szerver nevét,
+   - a létszámot (legfeljebb 12),
+   - ha szeretnéd, egy belépési jelszót a haveroknak.
+3. **Indítás.** A szerver ablak nélkül, a háttérben fut. Az admin jelszót a program maga generálja és jegyzi meg, neked semmit nem kell beírnod. A **Kezelés** gombbal ugyanúgy látod és kezeled, mint a többi szervert.
+4. **Admin jog a saját kliensedben.** A program ad egy kulcsot. Lépj fel a szerverre a TeamSpeak klienseddel, majd: *Jogosultságok → Jogosultsági kulcs használata*, és illeszd be a kulcsot.
+
+Bezáráskor a program megkérdezi, hogy leállítsa-e a szervert, vagy fusson tovább a háttérben.
+Ha bepipálod a „Szerver indítása, amikor ez a program elindul” opciót, a szerver a programmal együtt indul.
+
+Az első indításkor a Windows tűzfal rákérdezhet, hogy engedélyezed-e a szervert. Engedélyezd.
+Az is előfordulhat, hogy a TeamSpeak szerver felugró ablakban kiírja a saját admin adatait. Ezt nyugodtan bezárhatod, a program ezeket nem használja.
+
+### Mennyire terheli a gépet?
+
+Nagyon keveset. Egy 12 fős szerver kb. 30–50 MB memóriát használ, a processzort gyakorlatilag nem terheli, a feltöltése pedig még sok egyszerre beszélő embernél is csak 1–2 Mbit/s körül van. Játék közben nem fogod érezni, és egy gigabites internethez képest ez elhanyagolható.
+
+A szerver csak addig érhető el, amíg a géped be van kapcsolva.
+
+### Állandó cím a haveroknak: DuckDNS (ingyenes)
+
+Az otthoni IP-cím időnként változik. A DuckDNS-sel egy állandó nevet kapsz, például `haverok.duckdns.org`, ami mindig a géped aktuális címére mutat.
+
+1. Menj a https://www.duckdns.org oldalra, és lépj be (például Google fiókkal).
+2. Írj be egy nevet (például `haverok`), és kattints az **add domain** gombra.
+3. A programban, a Saját szerver fülön írd be a nevet és az oldal tetején látható **tokent**, majd kattints a **Mentés és frissítés most** gombra.
+
+A haverok ezt a nevet mentik el a TeamSpeakben. A program 5 percenként frissíti a címet, amíg fut.
+
+### Router: port-továbbítás
+
+Hogy kívülről is elérjék a szervert, a routeren két portot kell a gépedre továbbítani:
+
+- **UDP 9987** (hang)
+- **TCP 30033** (fájlátvitel, például avatarok)
+
+Ezt kétféleképpen teheted meg:
+
+- **Automatikusan:** az **Automatikus port-nyitás (UPnP)** gombbal. Ez akkor működik, ha a routeren be van kapcsolva az UPnP.
+- **Kézzel:** a router beállításaiban (böngészőben általában a `192.168.0.1` vagy `192.168.1.1` címen) a *Port forwarding / Port-továbbítás / Virtuális szerver* menüben. A program kiírja, melyik helyi IP-címre kell továbbítani.
+
+**CGNAT:** egyes szolgáltatók nem adnak saját nyilvános IP-címet. Ilyenkor a port-továbbítás sem segít. A program figyelmeztet, ha ezt észleli. Ilyenkor kérj nyilvános IP-címet a szolgáltatódtól.
+
+### Korlátok
+
+- Ingyenes licenccel egy gépen egyszerre csak egy TeamSpeak szerver futhat.
+- A szerver ServerQuery felülete csak a saját gépedről érhető el, kívülről nem.

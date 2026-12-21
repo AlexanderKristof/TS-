@@ -11,12 +11,25 @@ Csak a Python alapcsomagja kell hozzá. SSH-s kapcsolathoz (10022-es port)
 kell még a paramiko is:  pip install paramiko
 """
 
+import ipaddress
 import json
+import os
+import platform
 import queue
+import secrets
+import shutil
 import socket
+import string
+import subprocess
+import tarfile
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
@@ -333,7 +346,8 @@ def order_channels(channels: list) -> list:
 DEFAULT_PROFILE = {
     "name": "Új szerver", "host": "", "protocol": "raw", "query_port": 10011,
     "server_port": 9987, "server_id": "", "username": "", "password": "",
-    "save_password": False, "nickname": "",
+    "save_password": False, "nickname": "", "autoconnect": False,
+    "own": False,
 }
 
 
@@ -410,6 +424,11 @@ class ProfileDialog(tk.Toplevel):
         ttk.Checkbutton(right, text="Jelszó mentése ezen a gépen "
                         "(titkosítatlanul)", variable=self.save_pw).grid(
             row=len(self.FIELDS), column=0, columnspan=2, sticky="w", pady=4)
+        self.autoconnect = tk.BooleanVar()
+        ttk.Checkbutton(right, text="Automatikus csatlakozás, amikor a "
+                        "program elindul (mentett jelszó kell)",
+                        variable=self.autoconnect).grid(
+            row=len(self.FIELDS) + 3, column=0, columnspan=2, sticky="w")
         ttk.Label(right, foreground="#666", wraplength=380, justify="left",
                   text="raw = 10011-es port, ssh = 10022-es port. A szerver "
                        "portja az, amit a könyvjelzőben látsz a cím után "
@@ -417,7 +436,7 @@ class ProfileDialog(tk.Toplevel):
                        "csatlakozáskor megkérdezi a program.").grid(
             row=len(self.FIELDS) + 1, column=0, columnspan=2, sticky="w")
         ttk.Button(right, text="Mentés és bezárás", command=self._save).grid(
-            row=len(self.FIELDS) + 2, column=1, sticky="e", pady=(10, 0))
+            row=len(self.FIELDS) + 4, column=1, sticky="e", pady=(10, 0))
 
         self._refresh_list()
         if self.profiles:
@@ -445,6 +464,11 @@ class ProfileDialog(tk.Toplevel):
                     val = DEFAULT_PROFILE[key]
             p[key] = val
         p["save_password"] = self.save_pw.get()
+        p["autoconnect"] = self.autoconnect.get()
+        if p["autoconnect"]:
+            for other in self.profiles:
+                if other is not p:
+                    other["autoconnect"] = False
         self.listbox.delete(self.current)
         self.listbox.insert(self.current, p["name"])
 
@@ -454,6 +478,7 @@ class ProfileDialog(tk.Toplevel):
         for key, var in self.vars.items():
             var.set(str(p.get(key, "")))
         self.save_pw.set(bool(p.get("save_password")))
+        self.autoconnect.set(bool(p.get("autoconnect")))
 
     def _on_select(self, _e):
         sel = self.listbox.curselection()
@@ -508,6 +533,457 @@ class ProfileDialog(tk.Toplevel):
 
 
 # ---------------------------------------------------------------------------
+# Saját szerver (a saját gépeden futó TeamSpeak 3 szerver)
+# ---------------------------------------------------------------------------
+
+TS_SERVER_VERSION = "3.13.9"
+DOWNLOAD_BASE = "https://files.teamspeak-services.com/releases/server/{v}/"
+OWN_FILE = CONFIG_DIR / "own_server.json"
+MAX_SLOTS = 12
+
+OWN_DEFAULT = {
+    "install_dir": str(Path.home() / "TS Admin szerver"),
+    "version": "", "license_accepted": False, "admin_password": "",
+    "name": "Saját TeamSpeak szerver", "maxclients": MAX_SLOTS,
+    "join_password": "", "voice_port": 9987, "filetransfer_port": 30033,
+    "query_port": 10011, "autostart": False, "duckdns_domain": "",
+    "duckdns_token": "", "admin_token": "",
+}
+
+
+def load_own() -> dict:
+    try:
+        data = json.loads(OWN_FILE.read_text(encoding="utf-8"))
+        return dict(OWN_DEFAULT, **data)
+    except (OSError, ValueError):
+        return dict(OWN_DEFAULT)
+
+
+def save_own(cfg: dict):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    OWN_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False),
+                        encoding="utf-8")
+
+
+def server_package(version=TS_SERVER_VERSION):
+    """(letöltendő fájl neve, futtatható fájl neve) az aktuális rendszerhez."""
+    system = platform.system()
+    if system == "Windows":
+        return f"teamspeak3-server_win64-{version}.zip", "ts3server.exe"
+    if system == "Linux":
+        return f"teamspeak3-server_linux_amd64-{version}.tar.bz2", "ts3server"
+    if system == "Darwin":
+        return f"teamspeak3-server_mac-{version}.zip", "ts3server"
+    raise RuntimeError(f"Ezen a rendszeren ({system}) nem tudom telepíteni a "
+                       "szervert.")
+
+
+def own_exe(cfg) -> Path:
+    return Path(cfg["install_dir"]) / server_package()[1]
+
+
+def own_installed(cfg) -> bool:
+    try:
+        return own_exe(cfg).is_file()
+    except RuntimeError:
+        return False
+
+
+def install_server(cfg: dict, progress=lambda done, total: None):
+    """Letölti és kicsomagolja a hivatalos TeamSpeak 3 szervert.
+    Frissítésnél az adatbázis (beállítások, csatornák) megmarad."""
+    fname, exe = server_package()
+    url = DOWNLOAD_BASE.format(v=TS_SERVER_VERSION) + fname
+    target = Path(cfg["install_dir"])
+    target.mkdir(parents=True, exist_ok=True)
+    archive = target / ("_letoltes_" + fname)
+    unpack = target / "_kicsomagolas"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
+        with urllib.request.urlopen(req, timeout=30) as r, \
+                open(archive, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                progress(done, total)
+        shutil.rmtree(unpack, ignore_errors=True)
+        if fname.endswith(".zip"):
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(unpack)
+        else:
+            with tarfile.open(archive) as t:
+                if hasattr(tarfile, "data_filter"):
+                    t.extractall(unpack, filter="data")
+                else:
+                    t.extractall(unpack)
+        found = [p for p in unpack.rglob(exe) if p.is_file()]
+        if not found:
+            raise RuntimeError("A letöltött csomagban nem találom a "
+                               "szervert.")
+        src = found[0].parent
+        for item in src.iterdir():
+            dest = target / item.name
+            if dest.is_dir():
+                shutil.rmtree(dest)
+            elif dest.exists():
+                dest.unlink()
+            shutil.move(str(item), str(dest))
+    finally:
+        shutil.rmtree(unpack, ignore_errors=True)
+        try:
+            archive.unlink()
+        except OSError:
+            pass
+    exe_path = target / exe
+    if platform.system() != "Windows":
+        exe_path.chmod(0o755)
+    cfg["version"] = TS_SERVER_VERSION
+
+
+def own_running(cfg) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(cfg["query_port"])),
+                                      timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def server_command(cfg) -> list:
+    return [
+        str(own_exe(cfg)), "license_accepted=1",
+        f"serveradmin_password={cfg['admin_password']}",
+        f"default_voice_port={cfg['voice_port']}",
+        "query_ip=127.0.0.1", f"query_port={cfg['query_port']}",
+        "query_protocols=raw",
+        "filetransfer_ip=0.0.0.0",
+        f"filetransfer_port={cfg['filetransfer_port']}",
+    ]
+
+
+def start_server(cfg: dict):
+    """Elindítja a szervert a háttérben (ablak nélkül), és megvárja,
+    amíg elérhető lesz."""
+    if not cfg.get("admin_password"):
+        alphabet = string.ascii_letters + string.digits
+        cfg["admin_password"] = "".join(secrets.choice(alphabet)
+                                        for _ in range(16))
+    folder = Path(cfg["install_dir"])
+    (folder / ".ts3server_license_accepted").touch()
+    env = os.environ.copy()
+    lib_var = {"Linux": "LD_LIBRARY_PATH",
+               "Darwin": "DYLD_LIBRARY_PATH"}.get(platform.system())
+    if lib_var:
+        env[lib_var] = str(folder) + os.pathsep + env.get(lib_var, "")
+    log = open(folder / "ts_admin_inditas.log", "ab")
+    kwargs = dict(cwd=str(folder), stdout=log, stderr=subprocess.STDOUT,
+                  stdin=subprocess.DEVNULL, env=env)
+    if platform.system() == "Windows":
+        # nincs fekete ablak, és a program bezárása után is futhat tovább
+        kwargs["creationflags"] = 0x08000000 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(server_command(cfg), **kwargs)
+    log.close()
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            break
+        if own_running(cfg):
+            # pár másodpercig figyeljük, hogy nem áll-e le rögtön
+            for _ in range(6):
+                time.sleep(0.5)
+                if proc.poll() is not None:
+                    break
+            else:
+                return proc
+        time.sleep(0.5)
+    if proc.poll() is None:
+        raise RuntimeError("A szerver nem indult el 60 másodperc alatt.")
+    log_text = ""
+    try:
+        files = [folder / "ts_admin_inditas.log"] + sorted(
+            (folder / "logs").glob("*.log"),
+            key=lambda x: x.stat().st_mtime)[-2:]
+        for f in files:
+            if f.exists():
+                log_text += f.read_text(errors="replace")[-20000:]
+    except OSError:
+        pass
+    if "already running instance" in log_text:
+        raise RuntimeError(
+            "Ezen a gépen már fut egy másik TeamSpeak szerver. Ingyenes "
+            "licenccel egyszerre csak egy futhat – állítsd le a másikat.")
+    if "bind failed" in log_text or "Address in use" in log_text:
+        raise RuntimeError(
+            "A szerver portja foglalt (valószínűleg már fut egy TeamSpeak "
+            "szerver vagy más program ugyanezen a porton).")
+    raise RuntimeError(
+        "A szerver leállt indulás közben. Részletek: "
+        f"{folder / 'ts_admin_inditas.log'} és a 'logs' mappa.")
+
+
+def own_query(cfg) -> TSQuery:
+    q = TSQuery(RawTransport("127.0.0.1", int(cfg["query_port"])))
+    q.cmd("login", client_login_name="serveradmin",
+          client_login_password=cfg["admin_password"])
+    return q
+
+
+def _token_cmds(q, sgid):
+    """Admin kulcs létrehozása (új és régi parancsnévvel is)."""
+    for name in ("tokenadd", "privilegekeyadd"):
+        try:
+            res = q.cmd(name, tokentype=0, tokenid1=sgid, tokenid2=0,
+                        tokendescription="TS Admin – saját admin kulcs")
+            return res[0]["token"]
+        except QueryError as e:
+            last = e
+    raise last
+
+
+def _token_exists(q, token) -> bool:
+    for name in ("tokenlist", "privilegekeylist"):
+        try:
+            return any(t.get("token") == token for t in q.cmd(name))
+        except QueryError:
+            continue
+    return True
+
+
+def configure_server(cfg: dict, new_token=False) -> dict:
+    """Beállítja a nevet, a létszámot, a jelszót, és gondoskodik róla,
+    hogy legyen admin kulcs a saját TeamSpeak kliensedhez."""
+    q = own_query(cfg)
+    try:
+        servers = q.cmd("serverlist")
+        if not servers:
+            res = q.cmd("servercreate", virtualserver_name=cfg["name"],
+                        virtualserver_port=cfg["voice_port"])[0]
+            sid = res["sid"]
+        else:
+            sid = servers[0]["virtualserver_id"]
+            if servers[0].get("virtualserver_status") != "online":
+                q.cmd("serverstart", sid=sid)
+        q.cmd("use", sid=sid)
+        slots = max(1, min(MAX_SLOTS, int(cfg["maxclients"])))
+        q.cmd("serveredit", virtualserver_name=cfg["name"],
+              virtualserver_maxclients=slots,
+              virtualserver_reserved_slots=0,
+              virtualserver_password=cfg.get("join_password", ""))
+        used = False
+        if cfg.get("admin_token") and not _token_exists(q, cfg["admin_token"]):
+            cfg["admin_token"] = ""
+            used = True
+        if new_token or (not cfg.get("admin_token") and not used and
+                         not cfg.get("admin_token_used")):
+            groups = q.cmd("servergrouplist")
+            admin = next((g["sgid"] for g in groups
+                          if g.get("type") == "1" and
+                          g.get("name") == "Server Admin"), None)
+            if admin is None:
+                admin = next((g["sgid"] for g in groups
+                              if g.get("type") == "1" and
+                              "admin" in g.get("name", "").lower()), "6")
+            cfg["admin_token"] = _token_cmds(q, admin)
+            cfg["admin_token_used"] = False
+        elif used:
+            cfg["admin_token_used"] = True
+        info = q.cmd("serverinfo")[0]
+        return {"sid": sid, "online": int(info.get(
+            "virtualserver_clientsonline", 0)) - int(info.get(
+                "virtualserver_queryclientsonline", 0))}
+    finally:
+        q.close()
+
+
+def stop_server(cfg: dict, proc=None):
+    try:
+        q = own_query(cfg)
+        q.cmd("serverprocessstop")
+        q.t.close()
+    except Exception:
+        if proc is None:
+            raise
+    deadline = time.time() + 15
+    while time.time() < deadline and own_running(cfg):
+        time.sleep(0.3)
+    if proc is not None:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+# ---- hálózat: saját IP, DuckDNS, UPnP ------------------------------------
+
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def local_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # nem küld csomagot, csak útvonalat keres
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def public_ip() -> str:
+    with urllib.request.urlopen("https://api.ipify.org", timeout=10) as r:
+        return r.read().decode().strip()
+
+
+def duckdns_name(domain: str) -> str:
+    d = domain.strip().lower()
+    for prefix in ("https://", "http://"):
+        if d.startswith(prefix):
+            d = d[len(prefix):]
+    d = d.strip("/")
+    if d.endswith(".duckdns.org"):
+        d = d[:-len(".duckdns.org")]
+    return d
+
+
+def duckdns_update(domain: str, token: str):
+    sub = duckdns_name(domain)
+    if not sub or not token.strip():
+        raise RuntimeError("Add meg a DuckDNS nevet és a tokent.")
+    url = "https://www.duckdns.org/update?" + urllib.parse.urlencode(
+        {"domains": sub, "token": token.strip(), "ip": ""})
+    with urllib.request.urlopen(url, timeout=15) as r:
+        answer = r.read().decode().strip()
+    if not answer.startswith("OK"):
+        raise RuntimeError("A DuckDNS nem fogadta el: ellenőrizd, hogy a név "
+                           "és a token pontosan egyezik-e a duckdns.org "
+                           "oldalon látottal.")
+
+
+def is_private_ip(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return addr.is_private or addr in ipaddress.ip_network("100.64.0.0/10")
+
+
+def upnp_find_gateway(timeout=3.0):
+    """Megkeresi a routert UPnP-vel. (vezérlő URL, szolgáltatás típus)."""
+    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+           "MAN: \"ssdp:discover\"\r\nMX: 2\r\n"
+           "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM,
+                         socket.IPPROTO_UDP)
+    sock.settimeout(timeout)
+    locations = []
+    try:
+        sock.sendto(msg.encode(), ("239.255.255.250", 1900))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, _ = sock.recvfrom(65536)
+            except socket.timeout:
+                break
+            for line in data.decode(errors="replace").split("\r\n"):
+                if line.lower().startswith("location:"):
+                    loc = line.split(":", 1)[1].strip()
+                    if loc not in locations:
+                        locations.append(loc)
+    finally:
+        sock.close()
+    for loc in locations:
+        gw = upnp_gateway_from_location(loc)
+        if gw:
+            return gw
+    return None
+
+
+def upnp_gateway_from_location(loc):
+    """A router leírásából kikeresi a port-nyitásra használható szolgáltatást."""
+    try:
+        with _DIRECT.open(loc, timeout=5) as r:
+            xml = r.read()
+        root = ET.fromstring(xml)
+    except Exception:
+        return None
+    base = loc
+    for el in root.iter():
+        if el.tag.endswith("URLBase") and el.text:
+            base = el.text.strip()
+    for svc in root.iter():
+        if not svc.tag.endswith("service"):
+            continue
+        stype = ctrl = None
+        for child in svc:
+            if child.tag.endswith("serviceType"):
+                stype = (child.text or "").strip()
+            elif child.tag.endswith("controlURL"):
+                ctrl = (child.text or "").strip()
+        if stype and ctrl and ("WANIPConnection" in stype or
+                               "WANPPPConnection" in stype):
+            return urllib.parse.urljoin(base, ctrl), stype
+    return None
+
+
+def upnp_call(ctrl, stype, action, args=None) -> dict:
+    body = "".join(f"<{k}>{v}</{k}>" for k, v in (args or {}).items())
+    envelope = (
+        '<?xml version="1.0"?>'
+        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+        's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+        f'<s:Body><u:{action} xmlns:u="{stype}">{body}</u:{action}>'
+        '</s:Body></s:Envelope>')
+    req = urllib.request.Request(ctrl, data=envelope.encode(), headers={
+        "Content-Type": 'text/xml; charset="utf-8"',
+        "SOAPAction": f'"{stype}#{action}"'})
+    try:
+        with _DIRECT.open(req, timeout=8) as r:
+            xml = r.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"A router elutasította ({action}, "
+                           f"HTTP {e.code}).") from None
+    out = {}
+    for el in ET.fromstring(xml).iter():
+        tag = el.tag.split("}")[-1]
+        if tag.startswith("New"):
+            out[tag] = (el.text or "").strip()
+    return out
+
+
+def upnp_open_ports(cfg) -> dict:
+    gw = upnp_find_gateway()
+    if not gw:
+        raise RuntimeError(
+            "Nem találtam UPnP-t támogató routert. Vagy ki van kapcsolva a "
+            "routeren, vagy nem tudja – ilyenkor kézzel kell beállítani a "
+            "port-továbbítást (lásd az útmutatót).")
+    ctrl, stype = gw
+    me = local_ip()
+    for port, proto in ((cfg["voice_port"], "UDP"),
+                        (cfg["filetransfer_port"], "TCP")):
+        upnp_call(ctrl, stype, "AddPortMapping", {
+            "NewRemoteHost": "", "NewExternalPort": port,
+            "NewProtocol": proto, "NewInternalPort": port,
+            "NewInternalClient": me, "NewEnabled": 1,
+            "NewPortMappingDescription": "TeamSpeak (TS Admin)",
+            "NewLeaseDuration": 0})
+    wan = ""
+    try:
+        wan = upnp_call(ctrl, stype, "GetExternalIPAddress").get(
+            "NewExternalIPAddress", "")
+    except Exception:
+        pass
+    return {"local_ip": me, "wan_ip": wan}
+
+
+# ---------------------------------------------------------------------------
 # Fő ablak
 # ---------------------------------------------------------------------------
 
@@ -515,7 +991,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
-        self.geometry("1100x700")
+        self.geometry("1120x780")
         self.minsize(800, 480)
         style = ttk.Style(self)
         if "clam" in style.theme_names():
@@ -540,8 +1016,13 @@ class App(tk.Tk):
         self._reload_profile_combo()
         self.after(100, self._poll_results)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        if not self.profiles:
-            self.after(300, self._open_profiles)
+        auto = next((p for p in self.profiles if p.get("autoconnect") and
+                     p.get("save_password") and p.get("password")), None)
+        if auto:
+            self.profile_var.set(auto["name"])
+            self.after(500, self._connect)
+        elif not self.profiles and not own_installed(self.own):
+            self.after(300, self._first_start)
 
     # ---- háttérszál ---------------------------------------------------
     def _worker(self):
@@ -719,7 +1200,484 @@ class App(tk.Tk):
         ttk.Button(mf, text="Küldés", command=self._send_broadcast).pack(
             side="left", padx=4)
 
+        self._build_own_tab()
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
+
+    # ---- saját szerver fül ---------------------------------------------
+    def _build_own_tab(self):
+        self.own = load_own()
+        self.own_proc = None
+        self.own_busy = False
+        self.duck_last = 0.0
+
+        tab = ttk.Frame(self.nb, padding=8)
+        self.nb.add(tab, text="Saját szerver")
+        tab.columnconfigure(0, weight=1, uniform="c")
+        tab.columnconfigure(1, weight=1, uniform="c")
+        left = ttk.Frame(tab)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        right = ttk.Frame(tab)
+        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        # 1. telepítés
+        f1 = ttk.LabelFrame(left, text="1. Telepítés", padding=8)
+        f1.pack(fill="x")
+        self.own_install_label = ttk.Label(f1, text="")
+        self.own_install_label.pack(anchor="w")
+        self.own_progress = ttk.Progressbar(f1, mode="determinate")
+        self.own_progress.pack(fill="x", pady=4)
+        row = ttk.Frame(f1)
+        row.pack(fill="x")
+        self.btn_install = ttk.Button(row, text="Letöltés és telepítés",
+                                      command=self._own_install)
+        self.btn_install.pack(side="left")
+        ttk.Button(row, text="Mappa megnyitása",
+                   command=self._own_open_folder).pack(side="left", padx=4)
+
+        # 2. beállítások
+        f2 = ttk.LabelFrame(left, text="2. Beállítások", padding=8)
+        f2.pack(fill="x", pady=8)
+        f2.columnconfigure(1, weight=1)
+        self.own_name = tk.StringVar(value=self.own["name"])
+        self.own_slots = tk.IntVar(value=self.own["maxclients"])
+        self.own_joinpw = tk.StringVar(value=self.own["join_password"])
+        self.own_autostart = tk.BooleanVar(value=self.own["autostart"])
+        ttk.Label(f2, text="Szerver neve:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f2, textvariable=self.own_name).grid(row=0, column=1,
+                                                       sticky="we", pady=2)
+        ttk.Label(f2, text=f"Létszám (max. {MAX_SLOTS}):").grid(
+            row=1, column=0, sticky="w")
+        ttk.Spinbox(f2, from_=1, to=MAX_SLOTS, width=5,
+                    textvariable=self.own_slots).grid(row=1, column=1,
+                                                      sticky="w", pady=2)
+        ttk.Label(f2, text="Belépési jelszó (nem kötelező):").grid(
+            row=2, column=0, sticky="w")
+        ttk.Entry(f2, textvariable=self.own_joinpw).grid(row=2, column=1,
+                                                         sticky="we", pady=2)
+        ttk.Checkbutton(f2, text="Szerver indítása, amikor ez a program "
+                        "elindul", variable=self.own_autostart).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Button(f2, text="Beállítások mentése",
+                   command=self._own_save_settings).grid(
+            row=4, column=1, sticky="e", pady=(4, 0))
+
+        # 3. futtatás
+        f3 = ttk.LabelFrame(left, text="3. Szerver futtatása", padding=8)
+        f3.pack(fill="x")
+        self.own_state = ttk.Label(f3, text="", font=("TkDefaultFont", 10,
+                                                      "bold"))
+        self.own_state.pack(anchor="w")
+        row = ttk.Frame(f3)
+        row.pack(fill="x", pady=(6, 0))
+        self.btn_own_start = ttk.Button(row, text="Indítás",
+                                        command=self._own_start)
+        self.btn_own_start.pack(side="left")
+        self.btn_own_stop = ttk.Button(row, text="Leállítás",
+                                       command=self._own_stop)
+        self.btn_own_stop.pack(side="left", padx=4)
+        self.btn_own_manage = ttk.Button(row, text="Kezelés (Élő nézet)",
+                                         command=self._own_manage)
+        self.btn_own_manage.pack(side="left")
+
+        # admin kulcs
+        f4 = ttk.LabelFrame(left, text="Admin jog a saját TeamSpeak "
+                            "kliensedben", padding=8)
+        f4.pack(fill="x", pady=8)
+        self.own_token = tk.StringVar(value=self.own.get("admin_token", ""))
+        ttk.Entry(f4, textvariable=self.own_token, state="readonly").pack(
+            fill="x")
+        row = ttk.Frame(f4)
+        row.pack(fill="x", pady=4)
+        ttk.Button(row, text="Másolás", command=lambda: self._copy(
+            self.own_token.get())).pack(side="left")
+        ttk.Button(row, text="Új kulcs", command=self._own_new_token).pack(
+            side="left", padx=4)
+        self.own_token_hint = ttk.Label(
+            f4, foreground="#555", wraplength=420, justify="left", text="")
+        self.own_token_hint.pack(anchor="w")
+
+        # 4. haverok
+        f5 = ttk.LabelFrame(right, text="4. Így csatlakoznak a haverok",
+                            padding=8)
+        f5.pack(fill="x")
+        self.own_address = tk.StringVar(value="")
+        ttk.Entry(f5, textvariable=self.own_address, state="readonly",
+                  font=("TkDefaultFont", 11, "bold")).pack(fill="x")
+        row = ttk.Frame(f5)
+        row.pack(fill="x", pady=4)
+        ttk.Button(row, text="Cím másolása", command=lambda: self._copy(
+            self.own_address.get())).pack(side="left")
+        ttk.Button(row, text="Nyilvános IP lekérdezése",
+                   command=self._own_public_ip).pack(side="left", padx=4)
+        self.own_public = ""
+
+        f6 = ttk.LabelFrame(right, text="Állandó cím – DuckDNS (ingyenes)",
+                            padding=8)
+        f6.pack(fill="x", pady=8)
+        f6.columnconfigure(1, weight=1)
+        ttk.Label(f6, wraplength=440, justify="left", foreground="#555",
+                  text="1) Lépj be a duckdns.org oldalon (pl. Google "
+                       "fiókkal).  2) Adj meg egy nevet (pl. haverok), és "
+                       "kattints az 'add domain' gombra.  3) Másold ide a "
+                       "nevet és az oldal tetején látható tokent. A program "
+                       "ezután magától frissíti a címet, amíg fut.").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        self.duck_domain = tk.StringVar(value=self.own["duckdns_domain"])
+        self.duck_token = tk.StringVar(value=self.own["duckdns_token"])
+        ttk.Label(f6, text="Név:").grid(row=1, column=0, sticky="w")
+        ttk.Entry(f6, textvariable=self.duck_domain).grid(
+            row=1, column=1, sticky="we", pady=2)
+        ttk.Label(f6, text="Token:").grid(row=2, column=0, sticky="w")
+        ttk.Entry(f6, textvariable=self.duck_token, show="*").grid(
+            row=2, column=1, sticky="we", pady=2)
+        row = ttk.Frame(f6)
+        row.grid(row=3, column=0, columnspan=2, sticky="we", pady=(4, 0))
+        ttk.Button(row, text="Mentés és frissítés most",
+                   command=self._own_duck_now).pack(side="left")
+        self.duck_status = ttk.Label(row, text="")
+        self.duck_status.pack(side="left", padx=8)
+
+        f7 = ttk.LabelFrame(right, text="Router: port-továbbítás", padding=8)
+        f7.pack(fill="x")
+        ttk.Button(f7, text="Automatikus port-nyitás (UPnP)",
+                   command=self._own_upnp).pack(anchor="w")
+        self.own_router_text = ttk.Label(f7, wraplength=440, justify="left",
+                                         text="")
+        self.own_router_text.pack(anchor="w", pady=(6, 0))
+
+        self._own_update_texts()
+        self.after(500, self._own_tick)
+        if self.own.get("autostart") and own_installed(self.own):
+            self.after(800, lambda: self._own_start(auto=True))
+
+    def _copy(self, text):
+        if text:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.status.config(text="Vágólapra másolva", foreground="#070")
+
+    def _own_update_texts(self):
+        cfg = self.own
+        if own_installed(cfg):
+            self.own_install_label.config(
+                text=f"Telepítve: TeamSpeak 3 szerver "
+                     f"{cfg.get('version') or ''}\n{cfg['install_dir']}")
+            self.btn_install.config(text="Újratelepítés / frissítés")
+        else:
+            self.own_install_label.config(
+                text="Még nincs telepítve. Kb. 10 MB-os letöltés a hivatalos "
+                     "TeamSpeak oldalról.")
+            self.btn_install.config(text="Letöltés és telepítés")
+        port = int(cfg["voice_port"])
+        suffix = "" if port == 9987 else f":{port}"
+        duck = duckdns_name(cfg.get("duckdns_domain", ""))
+        if duck:
+            self.own_address.set(f"{duck}.duckdns.org{suffix}")
+        elif self.own_public:
+            self.own_address.set(f"{self.own_public}{suffix}")
+        else:
+            self.own_address.set("(kattints: Nyilvános IP lekérdezése)")
+        tok = cfg.get("admin_token", "")
+        self.own_token.set(tok)
+        if tok:
+            self.own_token_hint.config(
+                text="Lépj fel a szerveredre a TeamSpeak klienseddel, majd: "
+                     "Jogosultságok (Permissions) → Jogosultsági kulcs "
+                     "használata (Use Privilege Key) → illeszd be ezt a "
+                     "kulcsot. A kulcs egyszer használható.")
+        elif cfg.get("admin_token_used"):
+            self.own_token_hint.config(
+                text="A kulcsot már felhasználtad. Ha kell új (pl. új gépről "
+                     "is admin akarsz lenni), kattints az 'Új kulcs' gombra.")
+        else:
+            self.own_token_hint.config(
+                text="A kulcs a szerver első indítása után jelenik meg itt.")
+        try:
+            me = local_ip()
+        except Exception:
+            me = "a géped helyi IP-címe"
+        self.own_router_text.config(
+            text="Ha az automatikus nem működik, a router beállításaiban "
+                 "(általában 192.168.0.1 vagy 192.168.1.1 a böngészőben) a "
+                 "'Port forwarding' / 'Port-továbbítás' / 'Virtuális szerver' "
+                 "menüben ezt a két szabályt add hozzá:\n"
+                 f"  • UDP {cfg['voice_port']}  →  {me}\n"
+                 f"  • TCP {cfg['filetransfer_port']}  →  {me}\n"
+                 "A Windows tűzfal első indításkor rákérdezhet: engedélyezd.")
+
+    def _own_tick(self):
+        running = own_running(self.own)
+        if not self.own_busy:
+            if running:
+                self.own_state.config(text="● A szerver fut", foreground="#070")
+            elif own_installed(self.own):
+                self.own_state.config(text="● Leállítva", foreground="#a00")
+            else:
+                self.own_state.config(text="Előbb telepítsd a szervert.",
+                                      foreground="#666")
+        inst = own_installed(self.own)
+        idle = not self.own_busy
+        self.btn_own_start.config(
+            state="normal" if idle and inst and not running else "disabled")
+        self.btn_own_stop.config(
+            state="normal" if idle and running else "disabled")
+        self.btn_own_manage.config(state="normal" if running else "disabled")
+        self.btn_install.config(
+            state="normal" if idle and not running else "disabled")
+        # DuckDNS frissítés 5 percenként, amíg a szerver fut
+        if running and self.own.get("duckdns_domain") and \
+                self.own.get("duckdns_token") and \
+                time.time() - self.duck_last > 300:
+            self._own_duck_update(silent=True)
+        self.after(3000, self._own_tick)
+
+    def _own_thread(self, fn, ok=None, fail=None):
+        def run():
+            try:
+                self.results.put((ok, fn()))
+            except Exception as e:  # noqa: BLE001
+                self.results.put((fail or self._own_error, e))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _own_error(self, e):
+        self.own_busy = False
+        messagebox.showerror(APP_NAME, str(e), parent=self)
+
+    def _own_set_busy(self, text):
+        self.own_busy = True
+        self.own_state.config(text=text, foreground="#a60")
+
+    def _own_open_folder(self):
+        folder = Path(self.own["install_dir"])
+        if not folder.exists():
+            return
+        if platform.system() == "Windows":
+            os.startfile(str(folder))  # noqa: S606
+        elif platform.system() == "Darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+
+    def _own_license_ok(self) -> bool:
+        if self.own.get("license_accepted"):
+            return True
+        ok = messagebox.askyesno(
+            "TeamSpeak licenc",
+            "A TeamSpeak 3 szervert a TeamSpeak Systems GmbH adja ki. "
+            "Licenc nélkül, nem kereskedelmi célra ingyenesen használható "
+            "legfeljebb 32 férőhellyel és 1 virtuális szerverrel.\n\n"
+            "A teljes licencszöveg telepítés után a szerver mappájában "
+            "található (LICENSE fájl), illetve: teamspeak.com\n\n"
+            "Elfogadod a TeamSpeak szerver licencfeltételeit?", parent=self)
+        if ok:
+            self.own["license_accepted"] = True
+            save_own(self.own)
+        return ok
+
+    def _own_install(self):
+        if not self._own_license_ok():
+            return
+        self._own_set_busy("Letöltés…")
+        self.own_progress.config(value=0, maximum=100)
+
+        def progress(done, total):
+            if total:
+                pct = done * 100 / total
+                self.results.put((lambda v: self.own_progress.config(
+                    value=v), pct))
+
+        def ok(_):
+            self.own_busy = False
+            self.own_progress.config(value=100)
+            save_own(self.own)
+            self._own_update_texts()
+            messagebox.showinfo(APP_NAME, "A szerver telepítve. Most "
+                                "kattints az 'Indítás' gombra.", parent=self)
+
+        def fail(e):
+            self.own_progress.config(value=0)
+            self._own_error(RuntimeError(f"A telepítés nem sikerült:\n{e}"))
+
+        self._own_thread(lambda: install_server(self.own, progress), ok, fail)
+
+    def _own_read_settings(self):
+        try:
+            slots = int(self.own_slots.get())
+        except (tk.TclError, ValueError):
+            slots = MAX_SLOTS
+        slots = max(1, min(MAX_SLOTS, slots))
+        self.own_slots.set(slots)
+        self.own.update(name=self.own_name.get().strip() or
+                        OWN_DEFAULT["name"], maxclients=slots,
+                        join_password=self.own_joinpw.get(),
+                        autostart=self.own_autostart.get(),
+                        duckdns_domain=duckdns_name(self.duck_domain.get()),
+                        duckdns_token=self.duck_token.get().strip())
+        save_own(self.own)
+
+    def _own_save_settings(self):
+        self._own_read_settings()
+        if own_running(self.own):
+            def ok(_):
+                save_own(self.own)
+                self._own_update_texts()
+                self.status.config(text="Szerverbeállítások mentve",
+                                   foreground="#070")
+            self._own_thread(lambda: configure_server(self.own), ok)
+        else:
+            self.status.config(text="Beállítások mentve (indításkor "
+                               "érvényesülnek)", foreground="#070")
+
+    def _own_start(self, auto=False):
+        if self.own_busy or own_running(self.own):
+            return
+        if not self._own_license_ok():
+            return
+        self._own_read_settings()
+        self._own_set_busy("Indítás…")
+
+        def job():
+            proc = start_server(self.own)
+            save_own(self.own)  # a generált admin jelszó miatt
+            configure_server(self.own)
+            save_own(self.own)
+            return proc
+
+        def ok(proc):
+            self.own_proc = proc
+            self.own_busy = False
+            self._own_update_texts()
+            self._own_sync_profile()
+            if self.own.get("duckdns_domain") and \
+                    self.own.get("duckdns_token"):
+                self._own_duck_update(silent=True)
+            self.status.config(text="A saját szerver elindult",
+                               foreground="#070")
+
+        def fail(e):
+            if auto:
+                self.own_busy = False
+                self.status.config(text=f"A saját szerver nem indult: {e}",
+                                   foreground="#a00")
+            else:
+                self._own_error(e)
+
+        self._own_thread(job, ok, fail)
+
+    def _own_stop(self):
+        if self.own_busy:
+            return
+        if self.profile and self.profile.get("own") and self.query:
+            self._disconnect()
+        self._own_set_busy("Leállítás…")
+        proc = self.own_proc
+
+        def ok(_):
+            self.own_proc = None
+            self.own_busy = False
+            self.status.config(text="A saját szerver leállt",
+                               foreground="#070")
+
+        self._own_thread(lambda: stop_server(self.own, proc), ok)
+
+    def _own_new_token(self):
+        if not own_running(self.own):
+            messagebox.showinfo(APP_NAME, "Új kulcshoz a szervernek futnia "
+                                "kell.", parent=self)
+            return
+
+        def ok(_):
+            save_own(self.own)
+            self._own_update_texts()
+
+        self._own_thread(lambda: configure_server(self.own, new_token=True),
+                         ok)
+
+    def _own_sync_profile(self):
+        """A saját szerverhez tartozó profil (automatikusan, jelszóval)."""
+        prof = next((p for p in self.profiles if p.get("own")), None)
+        if prof is None:
+            prof = dict(DEFAULT_PROFILE, name="Saját szerver", own=True)
+            self.profiles.insert(0, prof)
+        prof.update(host="127.0.0.1", protocol="raw",
+                    query_port=int(self.own["query_port"]),
+                    server_port=int(self.own["voice_port"]), server_id="",
+                    username="serveradmin",
+                    password=self.own["admin_password"], save_password=True)
+        save_profiles(self.profiles)
+        self._reload_profile_combo()
+        return prof
+
+    def _own_manage(self):
+        prof = self._own_sync_profile()
+        self.profile_var.set(prof["name"])
+        self.nb.select(0)
+        self._connect()
+
+    def _own_public_ip(self):
+        def ok(ip):
+            self.own_public = ip
+            self._own_update_texts()
+            note = ""
+            if is_private_ip(ip):
+                note = ("\n\nEz nem nyilvános cím – úgy tűnik, a "
+                        "szolgáltatód CGNAT-ot használ, így kívülről nem "
+                        "érhető el a géped.")
+            self.status.config(text=f"Nyilvános IP: {ip}", foreground="#070")
+            if note:
+                messagebox.showwarning(APP_NAME, f"Nyilvános IP: {ip}{note}",
+                                       parent=self)
+
+        self._own_thread(public_ip, ok, lambda e: messagebox.showerror(
+            APP_NAME, f"Nem sikerült lekérdezni: {e}", parent=self))
+
+    def _own_duck_now(self):
+        self._own_read_settings()
+        self._own_update_texts()
+        self._own_duck_update(silent=False)
+
+    def _own_duck_update(self, silent):
+        self.duck_last = time.time()
+        domain, token = self.own["duckdns_domain"], self.own["duckdns_token"]
+
+        def ok(_):
+            self.duck_status.config(
+                text=f"Frissítve {datetime.now().strftime('%H:%M')}",
+                foreground="#070")
+
+        def fail(e):
+            self.duck_status.config(text="Hiba a frissítéskor",
+                                    foreground="#a00")
+            if not silent:
+                messagebox.showerror(APP_NAME, f"DuckDNS: {e}", parent=self)
+
+        self._own_thread(lambda: duckdns_update(domain, token), ok, fail)
+
+    def _own_upnp(self):
+        self.status.config(text="Router keresése…", foreground="#a60")
+
+        def ok(res):
+            wan = res.get("wan_ip", "")
+            msg = (f"A portok megnyitva a routeren ({res['local_ip']} "
+                   f"gépre): UDP {self.own['voice_port']}, "
+                   f"TCP {self.own['filetransfer_port']}.")
+            if wan and is_private_ip(wan):
+                msg += ("\n\nFIGYELEM: a router külső címe ({}) nem "
+                        "nyilvános IP. Ez CGNAT-ot vagy dupla routert "
+                        "jelent: kívülről így sem lesz elérhető a szerver. "
+                        "Kérj nyilvános IP-t a szolgáltatódtól (sokszor "
+                        "ingyenes, csak kérni kell).").format(wan)
+                messagebox.showwarning(APP_NAME, msg, parent=self)
+            else:
+                messagebox.showinfo(APP_NAME, msg, parent=self)
+            self.status.config(text="Port-nyitás kész", foreground="#070")
+
+        def fail(e):
+            self.status.config(text="Automatikus port-nyitás nem sikerült",
+                               foreground="#a00")
+            messagebox.showwarning(APP_NAME, str(e), parent=self)
+
+        self._own_thread(lambda: upnp_open_ports(self.own), ok, fail)
 
     def _reload_profile_combo(self):
         names = [p["name"] for p in self.profiles]
@@ -748,6 +1706,8 @@ class App(tk.Tk):
                 parent=self)
             if pw is None:
                 return
+        if self.query:
+            self._disconnect()
         self.status.config(text="Csatlakozás…", foreground="#a60")
         self.btn_connect.config(state="disabled")
 
@@ -790,7 +1750,36 @@ class App(tk.Tk):
         self.btn_connect.config(state="normal")
         self.btn_disconnect.config(state="disabled")
 
+    def _first_start(self):
+        ans = messagebox.askyesnocancel(
+            APP_NAME, "Üdv! Mit szeretnél?\n\n"
+            "Igen = egy meglévő szervert kezelni (profil létrehozása)\n"
+            "Nem = saját szervert indítani ezen a gépen", parent=self)
+        if ans is True:
+            self._open_profiles()
+        elif ans is False:
+            self.nb.select(self.nb.index("end") - 1)
+
     def _on_close(self):
+        if own_running(self.own) and not self.own_busy:
+            ans = messagebox.askyesnocancel(
+                APP_NAME, "A saját szervered fut.\n\nLeállítsam?\n\n"
+                "Igen = leállítás és kilépés\n"
+                "Nem = fusson tovább a háttérben (a DuckDNS cím ilyenkor nem "
+                "frissül)", parent=self)
+            if ans is None:
+                return
+            if ans:
+                if self.query:
+                    try:
+                        self.query.close()
+                    except Exception:
+                        pass
+                    self.query = None
+                try:
+                    stop_server(self.own, self.own_proc)
+                except Exception:
+                    pass
         if self.query:
             try:
                 self.query.close()
