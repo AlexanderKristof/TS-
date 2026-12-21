@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -94,6 +95,8 @@ ERROR_TEXTS = {
     1281: "Nincs találat.",
     512: "A felhasználó már nincs a szerveren.",
     2568: "Nincs jogosultságod ehhez a művelethez.",
+    524: "Túl sok parancs túl gyorsan (flood-védelem). Állíts nagyobb "
+         "frissítési időt, vagy várj pár másodpercet.",
     3329: "Flood-védelem: a szerver ideiglenesen kitiltotta az IP-det, "
           "mert túl sok parancsot kapott. Várj pár percet, és állíts "
           "nagyobb frissítési időt.",
@@ -663,7 +666,8 @@ OWN_DEFAULT = {
     "name": "Saját TeamSpeak szerver", "maxclients": MAX_SLOTS,
     "join_password": "", "voice_port": 9987, "filetransfer_port": 30033,
     "query_port": 10011, "autostart": False, "duckdns_domain": "",
-    "duckdns_token": "", "admin_token": "",
+    "duckdns_token": "", "admin_token": "", "windows_autostart": False,
+    "remote_manage": False,
 }
 
 
@@ -776,10 +780,13 @@ def server_command(cfg) -> list:
         f"serveradmin_password={cfg['admin_password']}",
         f"default_voice_port={cfg['voice_port']}",
         "query_ip=127.0.0.1", f"query_port={cfg['query_port']}",
-        "query_protocols=raw",
         "filetransfer_ip=0.0.0.0",
         f"filetransfer_port={cfg['filetransfer_port']}",
-    ]
+    ] + ([
+        # távoli kezelés: titkosított SSH query a helyi hálózat felé
+        "query_protocols=raw,ssh", "query_ssh_ip=0.0.0.0",
+        f"query_ssh_port={REMOTE_QUERY_PORT}",
+    ] if cfg.get("remote_manage") else ["query_protocols=raw"])
 
 
 def start_server(cfg: dict):
@@ -791,6 +798,9 @@ def start_server(cfg: dict):
                                         for _ in range(16))
     folder = Path(cfg["install_dir"])
     (folder / ".ts3server_license_accepted").touch()
+    write_allowlist(cfg)
+    if is_windows():
+        write_start_script(cfg)
     env = os.environ.copy()
     lib_var = {"Linux": "LD_LIBRARY_PATH",
                "Darwin": "DYLD_LIBRARY_PATH"}.get(platform.system())
@@ -1099,6 +1109,235 @@ def upnp_open_ports(cfg) -> dict:
     return {"local_ip": me, "wan_ip": wan}
 
 
+# ---- folyamatos üzem: indulás a Windows-zal, távoli kezelés ---------------
+
+TASK_SERVER = "TS Admin\\TeamSpeak szerver"
+TASK_DUCK = "TS Admin\\DuckDNS frissites"
+REMOTE_QUERY_PORT = 10022
+LAN_RANGES = ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12",
+              "192.168.0.0/16"]
+
+
+def is_windows() -> bool:
+    return platform.system() == "Windows"
+
+
+def write_allowlist(cfg):
+    """Flood-védelem alóli kivétel: a saját gép, és távoli kezelésnél a
+    helyi hálózat (különben a gyakori frissítés miatt kitilthatna)."""
+    ips = LAN_RANGES if cfg.get("remote_manage") else ["127.0.0.1"]
+    (Path(cfg["install_dir"]) / "query_ip_allowlist.txt").write_text(
+        "\n".join(ips) + "\n", encoding="ascii")
+
+
+def write_start_script(cfg) -> Path:
+    """Indító fájl, amit a Windows feladatütemező futtat gépinduláskor."""
+    folder = Path(cfg["install_dir"])
+    args = " ".join(server_command(cfg)[1:])
+    script = folder / "ts_szerver_inditas.cmd"
+    script.write_text(
+        "@echo off\r\n"
+        "rem A TS Admin hozta letre. Ne szerkeszd, a program felulirja.\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "if not exist \".ts3server_license_accepted\" "
+        "type nul > \".ts3server_license_accepted\"\r\n"
+        f"\"%~dp0{own_exe(cfg).name}\" {args}\r\n", encoding="utf-8")
+    return script
+
+
+def write_duck_script(cfg) -> Path:
+    """DuckDNS frissítő, amit a Windows 5 percenként futtat (a program
+    nélkül is)."""
+    folder = Path(cfg["install_dir"])
+    script = folder / "duckdns_frissites.cmd"
+    sub = duckdns_name(cfg.get("duckdns_domain", ""))
+    token = (cfg.get("duckdns_token") or "").strip()
+    lines = ["@echo off",
+             "rem A TS Admin hozta letre. Ne szerkeszd, a program felulirja."]
+    if sub and token:
+        url = "https://www.duckdns.org/update?" + urllib.parse.urlencode(
+            {"domains": sub, "token": token, "ip": ""})
+        url = url.replace("%", "%%")  # parancsfájlban a % különleges jel
+        lines.append(f"\"%SystemRoot%\\System32\\curl.exe\" -s -o "
+                     f"\"%~dp0duckdns_valasz.txt\" \"{url}\"")
+    else:
+        lines.append("rem Nincs beallitva DuckDNS.")
+    script.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return script
+
+
+def windows_user() -> str:
+    user = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN", "")
+    return f"{domain}\\{user}" if domain else user
+
+
+def _task_xml(description, triggers, command, workdir) -> str:
+    """Feladatütemező XML. A szerver a saját felhasználóddal fut, jelszó
+    tárolása nélkül (S4U), bejelentkezés nélkül is; nincs 3 napos időkorlát,
+    és akkumulátorról is fut."""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{xml_escape(description)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+{triggers}
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{xml_escape(windows_user())}</UserId>
+      <LogonType>S4U</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{xml_escape(str(command))}"</Command>
+      <WorkingDirectory>{xml_escape(str(workdir))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _firewall_rules(cfg):
+    rules = [("TS Admin - TeamSpeak hang (UDP)", "UDP", cfg["voice_port"],
+              "any"),
+             ("TS Admin - TeamSpeak fajlatvitel (TCP)", "TCP",
+              cfg["filetransfer_port"], "any")]
+    if cfg.get("remote_manage"):
+        rules.append(("TS Admin - TeamSpeak tavoli kezeles (TCP)", "TCP",
+                      REMOTE_QUERY_PORT, "localsubnet"))
+    return rules
+
+
+ALL_FW_RULE_NAMES = ["TS Admin - TeamSpeak hang (UDP)",
+                     "TS Admin - TeamSpeak fajlatvitel (TCP)",
+                     "TS Admin - TeamSpeak tavoli kezeles (TCP)"]
+
+
+def _run_elevated(script: Path, marker: Path, log: Path, timeout=120):
+    """Rendszergazdaként futtat egy .cmd fájlt (a Windows rákérdez)."""
+    import ctypes
+    for f in (marker, log):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    rc = ctypes.windll.shell32.ShellExecuteW(
+        None, "runas", "cmd.exe", f'/c ""{script}""', None, 0)
+    if rc <= 32:
+        raise RuntimeError("Nem kaptam rendszergazdai engedélyt. Amikor a "
+                           "Windows megkérdezi, hogy engedélyezed-e a "
+                           "módosítást, nyomj 'Igen'-t.")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if marker.exists():
+            time.sleep(0.3)
+            result = marker.read_text(errors="replace").strip()
+            details = log.read_text(errors="replace") if log.exists() else ""
+            if result.startswith("OK"):
+                return details
+            raise RuntimeError("A beállítás nem sikerült. Részletek:\n\n"
+                               + details[-1500:])
+        time.sleep(0.5)
+    raise RuntimeError("Nem jött válasz a beállításból (lejárt az idő).")
+
+
+def windows_autostart(cfg, enable: bool) -> str:
+    """Be- vagy kikapcsolja, hogy a szerver (és a DuckDNS frissítés) a
+    Windows indulásakor magától induljon, bejelentkezés nélkül is."""
+    if not is_windows():
+        raise RuntimeError("Ez a funkció csak Windowson érhető el.")
+    folder = Path(cfg["install_dir"])
+    marker = folder / "_beallitas_eredmeny.txt"
+    log = folder / "_beallitas_naplo.txt"
+    setup = folder / "_beallitas.cmd"
+    q = '"'
+    lines = ["@echo off", "chcp 65001 >nul",
+             f"set LOG={q}{log}{q}", "echo TS Admin beallitas > %LOG%"]
+    for name in (TASK_SERVER, TASK_DUCK):
+        lines.append(f"schtasks /Delete /F /TN \"{name}\" >> %LOG% 2>&1")
+    for name in ALL_FW_RULE_NAMES:
+        lines.append(f"netsh advfirewall firewall delete rule "
+                     f"name=\"{name}\" >> %LOG% 2>&1")
+    if enable:
+        if not cfg.get("admin_password"):
+            raise RuntimeError("Előbb indítsd el egyszer a szervert az "
+                               "'Indítás' gombbal.")
+        start = write_start_script(cfg)
+        duck = write_duck_script(cfg)
+        write_allowlist(cfg)
+        server_xml = folder / "_feladat_szerver.xml"
+        duck_xml = folder / "_feladat_duckdns.xml"
+        server_xml.write_text(_task_xml(
+            "TeamSpeak szerver indítása gépinduláskor (TS Admin)",
+            "    <BootTrigger>\n      <Enabled>true</Enabled>\n"
+            "      <Delay>PT30S</Delay>\n    </BootTrigger>",
+            start, folder), encoding="utf-16")
+        duck_xml.write_text(_task_xml(
+            "DuckDNS cím frissítése 5 percenként (TS Admin)",
+            "    <BootTrigger>\n      <Enabled>true</Enabled>\n"
+            "      <Delay>PT1M</Delay>\n    </BootTrigger>\n"
+            "    <TimeTrigger>\n      <Repetition>\n"
+            "        <Interval>PT5M</Interval>\n"
+            "        <StopAtDurationEnd>false</StopAtDurationEnd>\n"
+            "      </Repetition>\n"
+            "      <StartBoundary>2025-01-01T00:00:00</StartBoundary>\n"
+            "      <Enabled>true</Enabled>\n    </TimeTrigger>",
+            duck, folder), encoding="utf-16")
+        lines += [
+            f"schtasks /Create /F /TN \"{TASK_SERVER}\" /XML \"{server_xml}\""
+            " >> %LOG% 2>&1",
+            "if errorlevel 1 goto hiba",
+            f"schtasks /Create /F /TN \"{TASK_DUCK}\" /XML \"{duck_xml}\""
+            " >> %LOG% 2>&1",
+            "if errorlevel 1 goto hiba",
+        ]
+        for name, proto, port, remote in _firewall_rules(cfg):
+            lines.append(
+                f"netsh advfirewall firewall add rule name=\"{name}\" "
+                f"dir=in action=allow protocol={proto} localport={port} "
+                f"remoteip={remote} >> %LOG% 2>&1")
+            lines.append("if errorlevel 1 goto hiba")
+    lines += [f"echo OK> {q}{marker}{q}", "exit /b 0", ":hiba",
+              f"echo HIBA> {q}{marker}{q}", "exit /b 1"]
+    setup.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    try:
+        return _run_elevated(setup, marker, log)
+    finally:
+        for f in (setup, folder / "_feladat_szerver.xml",
+                  folder / "_feladat_duckdns.xml"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
 # ---------------------------------------------------------------------------
 # Fő ablak
 # ---------------------------------------------------------------------------
@@ -1335,8 +1574,9 @@ class App(tk.Tk):
         self.own_busy = False
         self.duck_last = 0.0
 
-        tab = ttk.Frame(self.nb, padding=8)
-        self.nb.add(tab, text="Saját szerver")
+        outer = ttk.Frame(self.nb)
+        self.nb.add(outer, text="Saját szerver")
+        tab = self._scrollable(outer)
         tab.columnconfigure(0, weight=1, uniform="c")
         tab.columnconfigure(1, weight=1, uniform="c")
         left = ttk.Frame(tab)
@@ -1441,11 +1681,9 @@ class App(tk.Tk):
         f6.pack(fill="x", pady=8)
         f6.columnconfigure(1, weight=1)
         ttk.Label(f6, wraplength=440, justify="left", foreground="#555",
-                  text="1) Lépj be a duckdns.org oldalon (pl. Google "
-                       "fiókkal).  2) Adj meg egy nevet (pl. haverok), és "
-                       "kattints az 'add domain' gombra.  3) Másold ide a "
-                       "nevet és az oldal tetején látható tokent. A program "
-                       "ezután magától frissíti a címet, amíg fut.").grid(
+                  text="duckdns.org → belépés → név megadása ('add domain') "
+                       "→ ide a nevet és a tokent. Utána magától frissül."
+                  ).grid(
             row=0, column=0, columnspan=2, sticky="w")
         self.duck_domain = tk.StringVar(value=self.own["duckdns_domain"])
         self.duck_token = tk.StringVar(value=self.own["duckdns_token"])
@@ -1469,11 +1707,154 @@ class App(tk.Tk):
         self.own_router_text = ttk.Label(f7, wraplength=440, justify="left",
                                          text="")
         self.own_router_text.pack(anchor="w", pady=(6, 0))
+        self._build_always_on(right)
 
         self._own_update_texts()
         self.after(500, self._own_tick)
         if self.own.get("autostart") and own_installed(self.own):
             self.after(800, lambda: self._own_start(auto=True))
+
+    def _build_always_on(self, parent):
+        f8 = ttk.LabelFrame(parent, text="Folyamatos üzem (ha nem ülsz a "
+                            "gépnél)", padding=8)
+        f8.pack(fill="x", pady=8)
+        row = ttk.Frame(f8)
+        row.pack(fill="x")
+        self.btn_winauto = ttk.Button(row, command=self._own_toggle_winauto)
+        self.btn_winauto.pack(side="left")
+        self.winauto_label = ttk.Label(row, text="")
+        self.winauto_label.pack(side="left", padx=8)
+        self.own_remote = tk.BooleanVar(value=bool(self.own.get(
+            "remote_manage")))
+        ttk.Checkbutton(f8, text="Kezelés másik gépről (otthoni hálózatból)",
+                        variable=self.own_remote,
+                        command=self._own_toggle_remote).pack(anchor="w",
+                                                              pady=(6, 0))
+        self.remote_info = ttk.Label(f8, foreground="#555", wraplength=440,
+                                     justify="left", text="")
+        self.remote_info.pack(anchor="w")
+        row = ttk.Frame(f8)
+        row.pack(fill="x")
+        self.btn_copy_adminpw = ttk.Button(
+            row, text="Admin jelszó másolása",
+            command=lambda: self._copy(self.own.get("admin_password", "")))
+        self.btn_copy_adminpw.pack(side="left", pady=(4, 0))
+        self._own_update_always_on()
+
+    def _own_update_always_on(self):
+        on = bool(self.own.get("windows_autostart"))
+        if not is_windows():
+            self.btn_winauto.config(text="Indulás a Windows-zal",
+                                    state="disabled")
+            self.winauto_label.config(text="(csak Windowson)",
+                                      foreground="#666")
+        else:
+            self.btn_winauto.config(
+                text="Kikapcsolás" if on else
+                "Indulás a Windows-zal (bejelentkezés nélkül is)",
+                state="normal")
+            self.winauto_label.config(
+                text="BE: gépinduláskor magától indul" if on else "",
+                foreground="#070")
+        if self.own_remote.get():
+            try:
+                me = local_ip()
+            except Exception:
+                me = "?"
+            self.remote_info.config(
+                text="A másik gépen a TS Admin profilja: cím "
+                     f"{me}, protokoll ssh, query port {REMOTE_QUERY_PORT}, "
+                     "szerver port "
+                     f"{self.own['voice_port']}, felhasználó serveradmin, "
+                     "jelszó: az alábbi gombbal másolható. (A másik gépen "
+                     "egyszer kell: py -m pip install paramiko)")
+            self.btn_copy_adminpw.pack(side="left", pady=(4, 0))
+        else:
+            self.remote_info.config(text="")
+            self.btn_copy_adminpw.pack_forget()
+
+    def _own_toggle_remote(self):
+        self.own["remote_manage"] = self.own_remote.get()
+        save_own(self.own)
+        self._own_update_always_on()
+        notes = []
+        if own_running(self.own):
+            notes.append("Indítsd újra a szervert (Leállítás, majd "
+                         "Indítás), hogy érvénybe lépjen.")
+        if self.own.get("windows_autostart"):
+            notes.append("Kapcsold ki, majd be a 'Indulás a Windows-zal' "
+                         "opciót, hogy a tűzfalszabály is frissüljön.")
+        if notes:
+            messagebox.showinfo(APP_NAME, "\n\n".join(notes), parent=self)
+
+    def _own_toggle_winauto(self):
+        enable = not self.own.get("windows_autostart")
+        if enable and not self.own.get("admin_password"):
+            messagebox.showinfo(APP_NAME, "Előbb indítsd el egyszer a "
+                                "szervert az 'Indítás' gombbal.", parent=self)
+            return
+        self._own_read_settings()
+        if enable and not choose(
+                self, APP_NAME,
+                "A szerver ezután a gép bekapcsolásakor magától elindul, "
+                "akkor is, ha senki nem jelentkezik be, és a DuckDNS címet is "
+                "a Windows frissíti 5 percenként.\n\nEhhez a Windows "
+                "rendszergazdai engedélyt fog kérni: ott nyomj 'Igen'-t.",
+                ["Mehet", "Mégse"]) == 0:
+            return
+        self.btn_winauto.config(state="disabled")
+        self.winauto_label.config(text="Beállítás…", foreground="#a60")
+
+        def ok(_):
+            self.own["windows_autostart"] = enable
+            save_own(self.own)
+            self._own_update_always_on()
+            messagebox.showinfo(
+                APP_NAME, "Kész. A következő gépinduláskor a szerver magától "
+                "elindul." if enable else "Kikapcsolva: a szerver már nem "
+                "indul a Windows-zal.", parent=self)
+
+        def fail(e):
+            self._own_update_always_on()
+            messagebox.showerror(APP_NAME, str(e), parent=self)
+
+        self._own_thread(lambda: windows_autostart(self.own, enable), ok, fail)
+
+    def _scrollable(self, outer):
+        """Görgethető terület (kis képernyőn, pl. laptopon is elfér)."""
+        bg = ttk.Style(self).lookup("TFrame", "background") or None
+        canvas = tk.Canvas(outer, highlightthickness=0, background=bg)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=8)
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        def on_inner(_e):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            need = inner.winfo_reqheight() > canvas.winfo_height()
+            if need and not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y")
+            elif not need and sb.winfo_ismapped():
+                sb.pack_forget()
+
+        def on_canvas(e):
+            canvas.itemconfigure(win, width=e.width)
+            on_inner(e)
+
+        def on_wheel(e):
+            if inner.winfo_reqheight() > canvas.winfo_height():
+                step = -1 if (getattr(e, "delta", 0) > 0 or
+                              getattr(e, "num", 0) == 4) else 1
+                canvas.yview_scroll(step * 2, "units")
+
+        inner.bind("<Configure>", on_inner)
+        canvas.bind("<Configure>", on_canvas)
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            outer.bind_all(seq, lambda e: on_wheel(e) if str(
+                self.nb.select()) == str(outer) else None, add="+")
+        return inner
 
     def _copy(self, text):
         if text:
@@ -1522,13 +1903,9 @@ class App(tk.Tk):
         except Exception:
             me = "a géped helyi IP-címe"
         self.own_router_text.config(
-            text="Ha az automatikus nem működik, a router beállításaiban "
-                 "(általában 192.168.0.1 vagy 192.168.1.1 a böngészőben) a "
-                 "'Port forwarding' / 'Port-továbbítás' / 'Virtuális szerver' "
-                 "menüben ezt a két szabályt add hozzá:\n"
-                 f"  • UDP {cfg['voice_port']}  →  {me}\n"
-                 f"  • TCP {cfg['filetransfer_port']}  →  {me}\n"
-                 "A Windows tűzfal első indításkor rákérdezhet: engedélyezd.")
+            text="Kézzel (routerben, pl. 192.168.0.1 / 192.168.1.1 → "
+                 f"Port-továbbítás): UDP {cfg['voice_port']} és "
+                 f"TCP {cfg['filetransfer_port']}  →  {me}")
 
     def _own_tick(self):
         running = own_running(self.own)
@@ -1640,6 +2017,11 @@ class App(tk.Tk):
                         duckdns_domain=duckdns_name(self.duck_domain.get()),
                         duckdns_token=self.duck_token.get().strip())
         save_own(self.own)
+        if is_windows() and own_installed(self.own):
+            try:
+                write_duck_script(self.own)  # a Windows-feladat ezt futtatja
+            except OSError:
+                pass
 
     def _own_save_settings(self):
         self._own_read_settings()

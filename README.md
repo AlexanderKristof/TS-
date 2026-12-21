@@ -116,6 +116,15 @@ Ezt kétféleképpen teheted meg:
 
 **CGNAT:** egyes szolgáltatók nem adnak saját nyilvános IP-címet. Ilyenkor a port-továbbítás sem segít. A program figyelmeztet, ha ezt észleli. Ilyenkor kérj nyilvános IP-címet a szolgáltatódtól.
 
+### Ha a szerver egy másik, mindig bekapcsolt gépen (pl. laptopon) fut
+
+Lásd a részletes, lépésről lépésre útmutatót: **[LAPTOP_SZERVER_UTMUTATO.txt](LAPTOP_SZERVER_UTMUTATO.txt)**
+
+Röviden, a Saját szerver fül **Folyamatos üzem** részében:
+
+- **Indulás a Windows-zal (bejelentkezés nélkül is):** a szerver a gép bekapcsolásakor magától elindul, és a DuckDNS címet is a Windows frissíti 5 percenként, a program futása nélkül is. A beállítás rendszergazdai engedélyt kér, és tűzfalszabályokat is létrehoz.
+- **Kezelés másik gépről (otthoni hálózatból):** a PC-dről, titkosított SSH kapcsolaton keresztül kezelheted a laptopon futó szervert.
+
 ### Korlátok
 
 - Ingyenes licenccel egy gépen egyszerre csak egy TeamSpeak szerver futhat.

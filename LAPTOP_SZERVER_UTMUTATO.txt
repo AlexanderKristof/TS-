@@ -1,0 +1,352 @@
+﻿=====================================================================
+ TEAMSPEAK SZERVER EGY ÁLLANDÓAN BEKAPCSOLT LAPTOPON
+ Részletes útmutató, pontról pontra (TS Admin programmal)
+=====================================================================
+
+Mire jó ez?
+  A szerver egy laptopon fut, ami mindig be van dugva (akár lecsukva).
+  A saját géped (PC) ki lehet kapcsolva, a haverok akkor is be tudnak
+  lépni, és te a PC-dről is kezelheted a szervert.
+
+Mi kell hozzá?
+  - Egy laptop Windows 10-zel vagy 11-gyel, ami mindig be lesz dugva
+  - Internet (lehetőleg kábellel a routerhez kötve)
+  - Kb. 30-45 perc az első beállításhoz
+
+Minden ingyenes: Python, TS Admin, TeamSpeak 3 szerver (max. 32 fő,
+nem kereskedelmi célra), DuckDNS.
+
+A parancsokat a "Parancssor"-ba kell beírni:
+  Windows billentyű + R  ->  írd be: cmd  ->  Enter
+  A parancsot kijelölöd itt, Ctrl+C, majd a fekete ablakban jobb klikk
+  (beilleszti), és Enter.
+Ha valamelyik parancs azt írja: "Hozzáférés megtagadva" / "Access is
+denied", akkor rendszergazdaként kell futtatni a parancssort:
+  Start menü -> írd be: cmd -> jobb klikk a "Parancssor"-on ->
+  "Futtatás rendszergazdaként".
+
+
+---------------------------------------------------------------------
+ 1. LÉPÉS - PYTHON TELEPÍTÉSE A LAPTOPRA
+---------------------------------------------------------------------
+
+1.1  Nézd meg, telepítve van-e már. A parancssorba:
+
+         py --version
+
+     Ha "Python 3.x.x" jelenik meg (3.9 vagy újabb), ugorj az 1.4-re.
+
+1.2  Ha nincs: nyisd meg a böngészőben:  https://www.python.org/downloads/
+     Kattints a sárga "Download Python 3.x.x" gombra.
+
+1.3  Futtasd a letöltött telepítőt. NAGYON FONTOS: az első ablak alján
+     pipáld be ezt:  "Add python.exe to PATH"
+     Utána: "Install Now". Ha kész, zárd be.
+
+1.4  Ellenőrizd, hogy a program ablakai is működni fognak:
+
+         py -c "import tkinter; print('ok')"
+
+     Ha "ok" jelenik meg, minden rendben.
+
+
+---------------------------------------------------------------------
+ 2. LÉPÉS - A TS ADMIN PROGRAM LETÖLTÉSE
+---------------------------------------------------------------------
+
+2.1  Böngészőben:  https://github.com/AlexanderKristof/TS-
+2.2  Zöld "Code" gomb -> "Download ZIP".
+2.3  A letöltött ZIP-en jobb klikk -> "Összes kibontása..." ->
+     válaszd például az Asztalt -> Kibontás.
+2.4  A kibontott mappában (TS--main) dupla kattintás a ts_admin.pyw
+     fájlra. Megnyílik a TS Admin.
+
+     Ha dupla kattintásra nem indul, a parancssorba (a saját
+     felhasználóneveddel és a valódi helyével):
+
+         py "%USERPROFILE%\Desktop\TS--main\ts_admin.pyw"
+
+2.5  Kényelmi tipp: jobb klikk a ts_admin.pyw-n -> "Parancsikon
+     létrehozása", és a parancsikont tedd az Asztalra.
+
+
+---------------------------------------------------------------------
+ 3. LÉPÉS - A SZERVER TELEPÍTÉSE ÉS ELSŐ INDÍTÁSA
+---------------------------------------------------------------------
+
+3.1  A TS Admin-ban kattints a "Saját szerver a gépemen" gombra
+     (vagy fent a "Saját szerver" fülre).
+
+3.2  "1. Telepítés" részben: "Letöltés és telepítés".
+     A licencre: "Elfogadom". Megvárod, amíg kész (kb. 10 MB).
+
+3.3  "2. Beállítások" részben:
+       - Szerver neve: amit a haverok látni fognak
+       - Létszám: max. 12
+       - Belépési jelszó: ha nem akarod, hogy bárki belépjen, adj meg
+         egyet (ezt a haveroknak is meg kell mondanod), különben üres
+     Kattints: "Beállítások mentése".
+
+3.4  "3. Szerver futtatása": "Indítás".
+       - Ha a Windows tűzfal megkérdezi, engedélyezed-e: "Hozzáférés
+         engedélyezése" (mindkét pipa: magán és nyilvános hálózat).
+       - Ha a TeamSpeak szerver feldob egy saját ablakot jelszóval,
+         azt nyugodtan bezárhatod, a program nem használja.
+     Ha kész, zölden ezt látod: "A szerver fut".
+
+3.5  Admin jog magadnak: az "Admin jog a saját TeamSpeak kliensedben"
+     részben megjelenik egy hosszú kulcs. "Másolás".
+     A TeamSpeak kliensben lépj fel a szerverre (lásd 6. lépés, a
+     címet), majd: Permissions (Jogosultságok) -> Use Privilege Key
+     (Jogosultsági kulcs használata) -> illeszd be -> OK.
+     A kulcs egyszer használható. Ha kell új: "Új kulcs".
+
+
+---------------------------------------------------------------------
+ 4. LÉPÉS - A LAPTOP NE ALUDJON EL (LECSUKVA SEM)
+---------------------------------------------------------------------
+
+Ezek csak arra az esetre szólnak, amikor a laptop BE VAN DUGVA.
+Akkumulátorról a gép ugyanúgy elalszik, mint eddig.
+
+4.1  Lecsukáskor ne történjen semmi:
+
+         powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+
+     majd (ez élesíti a beállítást):
+
+         powercfg /setactive SCHEME_CURRENT
+
+4.2  Soha ne menjen alvó állapotba magától:
+
+         powercfg /change standby-timeout-ac 0
+
+4.3  Soha ne menjen hibernált állapotba magától:
+
+         powercfg /change hibernate-timeout-ac 0
+
+4.4  (Nem kötelező) A kijelző kikapcsolhat 5 perc után, a szerver
+     attól még fut:
+
+         powercfg /change monitor-timeout-ac 5
+
+Ugyanez kattintgatva:
+  - Vezérlőpult -> Energiagazdálkodási lehetőségek -> bal oldalt
+    "A fedél lecsukásakor végrehajtandó művelet kiválasztása" ->
+    "Hálózati áramellátás" oszlop: "Nincs művelet" -> Mentés.
+  - Gépház -> Rendszer -> Energiaellátás (vagy "Kijelző és alvó mód")
+    -> konnektorról alvó mód: "Soha".
+
+Visszaállítás (ha egyszer már nem kell):
+
+         powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1
+         powercfg /setactive SCHEME_CURRENT
+
+Tippek:
+  - Ne tedd a lecsukott laptopot takaróra, párnára: szellőznie kell.
+  - Ha a gyártói programban (Lenovo Vantage, MyASUS, HP Support
+    Assistant, Dell Power Manager stb.) van "akkumulátorkímélő" vagy
+    "töltés 80%-ig" opció, kapcsold be: így nem öregszik az akksi.
+  - Lehetőleg kábellel (LAN) kösd a routerhez, az stabilabb a Wi-Fi-nél.
+
+
+---------------------------------------------------------------------
+ 5. LÉPÉS - INDULÁS A WINDOWS-ZAL (ÚJRAINDÍTÁS UTÁN IS FUSSON)
+---------------------------------------------------------------------
+
+A Windows időnként magától újraindul (frissítések), vagy elmegy az
+áram. Ezzel a beállítással a szerver magától elindul, akkor is, ha
+senki nem jelentkezik be a laptopon. A DuckDNS címet is a Windows
+frissíti 5 percenként, a TS Admin programnak nem kell futnia.
+
+5.1  A sorrend mindegy: a DuckDNS-t (7. lépés) előtte vagy utána is
+     beállíthatod, a Windows mindig a legutóbb mentett adatokat használja.
+
+5.2  TS Admin -> Saját szerver fül -> lent "Folyamatos üzem" ->
+     "Indulás a Windows-zal (bejelentkezés nélkül is)" -> "Mehet".
+
+5.3  A Windows megkérdezi: "Engedélyezi, hogy ez az alkalmazás
+     módosításokat hajtson végre?" -> "Igen".
+
+5.4  Kész, ezt írja: "Kész. A következő gépinduláskor a szerver magától
+     elindul." Mellette: "BE: gépinduláskor magától indul".
+
+Mit állít be ez a gomb? (csak hogy tudd, kézzel NEM kell)
+  - Két feladatot a Feladatütemezőben, a "TS Admin" mappában:
+      "TeamSpeak szerver"   - gépindulás után 30 mp-cel indul
+      "DuckDNS frissites"   - indulás után, majd 5 percenként
+    Mindkettő a saját felhasználóddal fut, jelszó tárolása nélkül.
+  - Tűzfalszabályokat: UDP 9987 és TCP 30033 bejövő engedélyezése.
+
+Ellenőrzés parancssorból:
+
+         schtasks /Query /TN "TS Admin\TeamSpeak szerver"
+
+         netsh advfirewall firewall show rule name="TS Admin - TeamSpeak hang (UDP)"
+
+Próba: indítsd újra a laptopot, NE jelentkezz be, várj 1-2 percet,
+és próbálj fellépni a szerverre a TeamSpeak klienssel a PC-dről.
+
+Kikapcsolás: ugyanott a "Kikapcsolás" gomb.
+
+
+---------------------------------------------------------------------
+ 6. LÉPÉS - ROUTER: PORT-TOVÁBBÍTÁS (HOGY KÍVÜLRŐL IS ELÉRJÉK)
+---------------------------------------------------------------------
+
+6.1  Automatikusan: TS Admin -> Saját szerver -> "Automatikus
+     port-nyitás (UPnP)". Ha azt írja, kész, ugorj a 6.5-re.
+     Ha azt írja, nem talált routert, csináld kézzel (6.2-6.4).
+
+6.2  A laptop helyi címe és fizikai címe (MAC) - parancssorba:
+
+         ipconfig /all
+
+     Keresd azt a részt, ami a használt kapcsolat (Ethernet vagy
+     Wi-Fi), és írd fel:
+       - "IPv4-cím"        pl. 192.168.1.23
+       - "Fizikai cím"     pl. 3C-52-82-AB-CD-EF
+       - "Alapértelmezett átjáró"  pl. 192.168.1.1  (ez a router címe)
+
+6.3  Nyisd meg a böngészőben az alapértelmezett átjáró címét (pl.
+     http://192.168.1.1), és lépj be a routerbe (a jelszó gyakran a
+     router alján lévő matricán van).
+
+     a) FIX HELYI CÍM a laptopnak (nagyon ajánlott, különben egyszer
+        csak más címet kaphat, és a továbbítás nem működik):
+        Keresd: "DHCP", "DHCP foglalás", "Address Reservation",
+        "Static Lease" vagy "LAN beállítások". Add hozzá a laptop
+        fizikai címét (MAC) és az IPv4-címét.
+
+     b) PORT-TOVÁBBÍTÁS. Keresd: "Port Forwarding", "Port-továbbítás",
+        "Virtuális szerver", "NAT", vagy "Alkalmazások". Két szabály:
+
+          Név: TeamSpeak hang    Protokoll: UDP
+          Külső port: 9987       Belső port: 9987
+          Belső IP: (a laptop IPv4-címe, pl. 192.168.1.23)
+
+          Név: TeamSpeak fájl    Protokoll: TCP
+          Külső port: 30033      Belső port: 30033
+          Belső IP: (ugyanaz)
+
+        Mentsd el. A 10011-es és 10022-es portot NE továbbítsd!
+
+6.4  Ha a router menüje más: keress rá a neten a router típusára +
+     "port forwarding" (a típus a router alján van).
+
+6.5  CGNAT ellenőrzés: TS Admin -> "Nyilvános IP lekérdezése".
+     Ha figyelmeztet, hogy nem nyilvános címet kaptál (CGNAT), akkor a
+     szolgáltatódtól kell kérned "nyilvános IP-címet" (ügyfélszolgálat,
+     sokszor ingyenes). Amíg ez nincs meg, kívülről nem lehet elérni.
+
+
+---------------------------------------------------------------------
+ 7. LÉPÉS - ÁLLANDÓ CÍM: DUCKDNS (INGYENES)
+---------------------------------------------------------------------
+
+7.1  Böngészőben:  https://www.duckdns.org
+7.2  Fent jobbra lépj be (pl. Google fiókkal).
+7.3  A "sub domain" mezőbe írj egy nevet (pl. haverokts), majd
+     "add domain". Ha foglalt, válassz másikat.
+7.4  Az oldal tetején látsz egy "token" sort (hosszú betű-szám kód).
+7.5  TS Admin -> Saját szerver -> "Állandó cím - DuckDNS":
+       - Név: amit a 7.3-ban adtál (pl. haverokts)
+       - Token: a 7.4-es kód
+     Kattints: "Mentés és frissítés most". Mellette: "Frissítve ...".
+7.6  Ha az 5. lépést már korábban bekapcsoltad, a mentés után a
+     Windows-feladat már az új adatokat használja, nincs más teendő.
+
+A haveroknak ezt a címet kell megadni a TeamSpeakben:
+
+         haverokts.duckdns.org
+
+(9987-es portnál a port nem kell a cím mögé.)
+
+
+---------------------------------------------------------------------
+ 8. LÉPÉS - KEZELÉS A PC-DRŐL (A LAPTOP MELLŐL)
+---------------------------------------------------------------------
+
+8.1  A LAPTOPON: TS Admin -> Saját szerver -> "Folyamatos üzem" ->
+     pipáld be: "Kezelés másik gépről (otthoni hálózatból)".
+     A program kiírja a laptop címét. Utána:
+       - Leállítás, majd Indítás (hogy a szerver újrainduljon), és
+       - ha az 5. lépés be van kapcsolva: "Kikapcsolás", majd újra
+         "Indulás a Windows-zal" (hogy a tűzfal is beengedje).
+     "Admin jelszó másolása": ezt a jelszót mentsd el valahova
+     (pl. küldd el magadnak), a PC-n kell.
+
+8.2  A PC-N egyszer telepítsd az SSH-hoz kellő csomagot:
+
+         py -m pip install paramiko
+
+8.3  A PC-N: TS Admin -> "Profilok..." -> "Új":
+       Profil neve:              Laptop szerver
+       Szerver címe:             a laptop címe (pl. 192.168.1.23)
+       Protokoll:                ssh
+       Query port:               10022
+       Szerver (hang) port:      9987
+       Virtuális szerver ID:     (üres)
+       Query felhasználónév:     serveradmin
+       Query jelszó:             a 8.1-ben másolt admin jelszó
+       Megjelenő név:            pl. Ghost
+     Pipák: "Jelszó mentése", és ha szeretnéd: "Automatikus
+     csatlakozás" és "Lopakodó mód". Mentés és bezárás -> Csatlakozás.
+
+Ez csak otthonról (ugyanarról a routerről) működik, és így biztonságos.
+
+
+---------------------------------------------------------------------
+ 9. LÉPÉS - VÉGSŐ PRÓBA
+---------------------------------------------------------------------
+
+9.1  Kérj meg egy haverot (aki NEM a te otthoni netedről lép be), hogy
+     lépjen fel a DuckDNS címre. (Otthonról, a saját netedről ez nem
+     mutatja meg, hogy kívülről is működik-e.)
+9.2  Indítsd újra a laptopot, ne jelentkezz be, várj 2 percet, és
+     próbáld újra.
+9.3  Csukd le a laptopot (bedugva), várj 5 percet, és próbáld újra.
+
+Ha mindhárom megy: kész vagy!
+
+
+---------------------------------------------------------------------
+ HIBAELHÁRÍTÁS
+---------------------------------------------------------------------
+
+Probléma: Otthonról megy, kívülről (haverok) nem.
+  -> 6. lépés: port-továbbítás, fix helyi cím, CGNAT ellenőrzés.
+  -> Tűzfal: 5. lépés bekapcsolva? Vagy a 3.4-es tűzfal kérdésre
+     "Engedélyezés"-t nyomtál?
+
+Probléma: Lecsukás után nem érhető el.
+  -> 4. lépés parancsai. Biztos be van dugva a töltő?
+
+Probléma: Újraindítás után nem indul a szerver.
+  -> 5. lépés. Ellenőrzés:
+         schtasks /Query /TN "TS Admin\TeamSpeak szerver"
+     Ha a beállításkor hibát írt: másold ki a hibaüzenetet, és küldd el.
+
+Probléma: Fut-e egyáltalán a szerver?
+         tasklist | findstr ts3server
+  Ha kiír egy sort "ts3server.exe"-vel: fut.
+
+Probléma: A DuckDNS cím rossz IP-re mutat.
+  -> Nyisd meg a böngészőben (a saját nevedet és tokenedet beírva):
+         https://www.duckdns.org/update?domains=NEVED&token=TOKENED&ip=
+     Ha "OK"-t ír: a frissítés jó. Ha "KO"-t: rossz a név vagy a token.
+
+Probléma: "Ezen a gépen már fut egy másik TeamSpeak szerver."
+  -> Ingyenes licenccel egy gépen egyszerre csak egy szerver futhat.
+     Valószínűleg a Windows-feladat már elindította: nincs teendő,
+     a szerver fut (a TS Admin "A szerver fut" állapotot mutat).
+
+Probléma: A PC-ről nem tudok csatlakozni (8. lépés).
+  -> Ugyanarra a routerre vagy kötve? Laptop címe jó (ipconfig)?
+  -> Kezelés másik gépről pipa + szerver újraindítás + 5. lépés
+     ki-be kapcsolása megvolt?
+  -> "py -m pip install paramiko" lefutott a PC-n?
+
+Probléma: Mennyit fogyaszt?
+  -> Egy laptop tétlenül kb. 10-20 W: ez havi néhány száz forint áram.
+     A TeamSpeak szerver alig terheli: kb. 30-50 MB memória.
