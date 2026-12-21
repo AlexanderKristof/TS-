@@ -252,6 +252,41 @@ class TSQuery:
         self.t.close()
 
 
+def _find_server_id(q: TSQuery, port: int) -> str:
+    """Megkeresi a virtuális szervert, ha a port alapján nem található."""
+    # 1) a TeamSpeak kliensben létrehozott query login ahhoz a szerverhez
+    #    tartozik, amelyiken létrehoztad
+    try:
+        origin = q.cmd("whoami")[0].get("client_origin_server_id", "0")
+        if origin and origin != "0":
+            return origin
+    except QueryError:
+        pass
+    # 2) a szerverlista alapján
+    try:
+        servers = q.cmd("serverlist")
+    except QueryError:
+        servers = []
+    for srv in servers:
+        if srv.get("virtualserver_port") == str(port):
+            return srv["virtualserver_id"]
+    if len(servers) == 1:
+        return servers[0]["virtualserver_id"]
+    if servers:
+        lst = "\n".join(f"  ID {s_['virtualserver_id']}: "
+                        f"{s_.get('virtualserver_name', '')} (port "
+                        f"{s_.get('virtualserver_port', '?')})"
+                        for s_ in servers)
+        raise RuntimeError(
+            f"A {port}-es porton nincs szerver. Ezek érhetők el – írd be a "
+            f"megfelelő számot a profilban a 'Virtuális szerver ID' "
+            f"mezőbe:\n{lst}")
+    raise RuntimeError(
+        f"A {port}-es porton nem található szerver, és a szerverlistát sem "
+        "tudtam lekérni. Próbáld meg a profilban a 'Virtuális szerver ID' "
+        "mezőbe beírni: 1")
+
+
 def connect(profile: dict, password: str) -> TSQuery:
     host = profile["host"].strip()
     qport = int(profile.get("query_port") or 10011)
@@ -262,10 +297,18 @@ def connect(profile: dict, password: str) -> TSQuery:
         q.cmd("login", client_login_name=profile["username"],
               client_login_password=password)
     sid = str(profile.get("server_id") or "").strip()
+    port = int(profile.get("server_port") or 9987)
     if sid:
         q.cmd("use", sid=sid)
     else:
-        q.cmd("use", port=int(profile.get("server_port") or 9987))
+        try:
+            q.cmd("use", port=port)
+        except QueryError as e:
+            if e.id != 1024:
+                raise
+            # A kívülről látható port (pl. bérelt szervernél) nem mindig
+            # egyezik a belsővel – megkeressük a szervert másképp.
+            q.cmd("use", sid=_find_server_id(q, port))
     nick = (profile.get("nickname") or "").strip()
     if nick:
         try:
