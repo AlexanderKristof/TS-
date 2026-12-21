@@ -1067,6 +1067,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
+        self.icon = make_icon(self)
+        self.iconphoto(True, self.icon)
         self.geometry("1120x780")
         self.minsize(800, 480)
         style = ttk.Style(self)
@@ -2325,7 +2327,54 @@ class App(tk.Tk):
                 ok)
 
 
+GHOST_ICON = [
+    "................",
+    ".....######.....",
+    "...##########...",
+    "..############..",
+    ".##############.",
+    ".###..####..###.",
+    ".###..####..###.",
+    ".##############.",
+    ".##############.",
+    ".######..######.",
+    ".#####....#####.",
+    ".##############.",
+    ".##############.",
+    ".##############.",
+    ".##.###..###.##.",
+    ".#...#....#...#.",
+]
+
+
+def make_icon(master, scale=4) -> tk.PhotoImage:
+    """Kis szellem ikon (fájl nélkül, kódból rajzolva)."""
+    size = len(GHOST_ICON) * scale
+    img = tk.PhotoImage(master=master, width=size, height=size)
+    colors = {"#": "#ffffff", ".": "#2b4a7a"}
+    rows = []
+    for line in GHOST_ICON:
+        row = " ".join(colors[c] for c in line for _ in range(scale))
+        rows.extend(["{" + row + "}"] * scale)
+    img.put(" ".join(rows))
+    return img
+
+
+def set_windows_app_id():
+    """Saját tálcacsoport Windowson: különben a tálca az összes Python
+    programot egy csoportba (és egy másik program nevén) mutatja."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "TSAdmin.TeamSpeakKezelo")
+    except Exception:
+        pass
+
+
 def main():
+    set_windows_app_id()
     App().mainloop()
 
 
