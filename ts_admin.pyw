@@ -202,13 +202,33 @@ class TSQuery:
 
     def _read_greeting(self):
         deadline = time.time() + 8
+        got = False
         while time.time() < deadline:
-            self.buf += self.t.recv(timeout=0.5)
+            try:
+                self.buf += self.t.recv(timeout=0.5)
+            except ConnectionError:
+                raise ConnectionError(
+                    "A szerver fogadta, majd rögtön bontotta a lekérdező "
+                    "kapcsolatot. Leggyakoribb okok:\n\n"
+                    "• Flood-tiltás: ha az előbb többször próbálkoztál "
+                    "(vagy a lopakodó mód sűrűn kapcsolódott), a szerver pár "
+                    "percre kitiltotta az IP-det. Várj 5–10 percet, és ne "
+                    "nyomkodd a Csatlakozást.\n"
+                    "• A szerver csak engedélyezett IP-kről enged lekérdezést "
+                    "(query engedélylista). Bérelt szervernél ezt a "
+                    "szolgáltató állítja be.\n"
+                    "• Bérelt/hostolt szervereknél a külső ServerQuery gyakran "
+                    "le van tiltva – ekkor kívülről egyáltalán nem lehet így "
+                    "csatlakozni.")
             if b"Welcome" in self.buf or b"welcome" in self.buf:
+                got = True
                 break
-        else:
+        if not got:
             raise ConnectionError(
-                "Nem TeamSpeak ServerQuery válaszolt ezen a porton.")
+                "Nem TeamSpeak ServerQuery válaszolt ezen a porton. "
+                "Ellenőrizd a lekérdező portot (általában 10011 a raw, 10022 "
+                "az ssh) – a hangport (pl. 9987 vagy a bérelt 6969) NEM "
+                "ide való.")
         # a köszöntés maradékát eldobjuk
         end = time.time() + 0.4
         while time.time() < end:
