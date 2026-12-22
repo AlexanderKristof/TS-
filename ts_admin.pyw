@@ -1452,6 +1452,13 @@ class App(tk.Tk):
         self.title(APP_NAME)
         self.icon = make_icon(self)
         self.iconphoto(True, self.icon)
+        if platform.system() == "Windows":
+            try:                                  # valódi tálcaikon (nem Python)
+                ico = CONFIG_DIR / "tsadmin.ico"
+                write_ico(ico)
+                self.iconbitmap(default=str(ico))
+            except Exception:
+                pass
         self.geometry("1120x780")
         self.minsize(800, 480)
         self._style = ttk.Style(self)
@@ -2520,18 +2527,26 @@ class App(tk.Tk):
             value=bool(self.settings.get("notify_on")))
         self.notify_interval = tk.IntVar(
             value=int(self.settings.get("notify_interval", 30)))
+        self.notify_anyone = tk.BooleanVar(
+            value=bool(self.settings.get("notify_anyone")))
         ttk.Checkbutton(
-            tab, text="Szóljon, ha egy figyelt haver feljön a szerverre",
+            tab, text="Értesítés bekapcsolva",
             variable=self.notify_on, command=self._notify_save).pack(
             anchor="w")
+        ttk.Checkbutton(
+            tab, text="Szóljon, ha BÁRKI feljön a szerverre (nem csak a "
+                      "figyelt haverok)",
+            variable=self.notify_anyone, command=self._notify_anyone_changed
+            ).pack(anchor="w", pady=(2, 0))
         ttk.Label(tab, style="Muted.TLabel", wraplength=600, justify="left",
                   text="Ehhez a programnak csatlakozva kell lennie arra a "
                        "szerverre, amelyiken figyelsz (válaszd ki fent a "
                        "listából, majd Csatlakozás). Minimalizálva is figyel, "
                        "és ilyenkor ritkábban kérdez le, hogy alig terhelje a "
                        "gépet. A legjobb a lopakodó mód + automatikus "
-                       "csatlakozás a profilnál.").pack(anchor="w",
-                                                        pady=(2, 10))
+                       "csatlakozás a profilnál. Ha a BÁRKI opció be van "
+                       "kapcsolva, a lenti figyelt-lista nem számít, mindenki "
+                       "feljövetelére szól.").pack(anchor="w", pady=(2, 10))
         body = ttk.Frame(tab)
         body.pack(fill="both", expand=True)
         lf = ttk.LabelFrame(body, text="Figyelt haverok", padding=8)
@@ -2548,6 +2563,19 @@ class App(tk.Tk):
                    command=self._friend_remove).pack(side="left")
         side = ttk.Frame(body, padding=(14, 0))
         side.pack(side="left", fill="y")
+        ttk.Label(side, text="Értesítés módja:").pack(anchor="w")
+        self.notify_mode = tk.StringVar(
+            value=self.settings.get("notify_mode", "bubble"))
+        ttk.Radiobutton(side, text="Program buborék", value="bubble",
+                        variable=self.notify_mode,
+                        command=self._notify_save).pack(anchor="w")
+        ttk.Radiobutton(side, text="Windows értesítés", value="windows",
+                        variable=self.notify_mode,
+                        command=self._notify_save).pack(anchor="w")
+        ttk.Label(side, style="Muted.TLabel", wraplength=190, justify="left",
+                  text="A „Ne zavarjanak” a Windows értesítést elnyeli, a "
+                       "program buborékot nem. Ha a teszt nem jön elő, "
+                       "válaszd a buborékot.").pack(anchor="w", pady=(2, 10))
         ttk.Label(side, text="Ellenőrzés minimalizálva (mp):").pack(anchor="w")
         ttk.Spinbox(side, from_=10, to=600, width=6,
                     textvariable=self.notify_interval,
@@ -2566,6 +2594,10 @@ class App(tk.Tk):
 
     def _notify_save(self):
         self.settings["notify_on"] = bool(self.notify_on.get())
+        if hasattr(self, "notify_anyone"):
+            self.settings["notify_anyone"] = bool(self.notify_anyone.get())
+        if hasattr(self, "notify_mode"):
+            self.settings["notify_mode"] = self.notify_mode.get()
         try:
             self.settings["notify_interval"] = max(
                 10, int(self.notify_interval.get()))
@@ -2573,6 +2605,10 @@ class App(tk.Tk):
             self.settings["notify_interval"] = 30
         self.settings["watch"] = self.watch
         save_settings(self.settings)
+
+    def _notify_anyone_changed(self):
+        self._notify_save()
+        self._friends_online = None  # új alapállás, ne szóljon a már fent lévőkre
 
     def _friend_add_online(self):
         people = sorted(
@@ -2647,31 +2683,51 @@ class App(tk.Tk):
         self.wait_window(win)
         return res["i"]
 
+    def _watch_targets(self, clients, anyone):
+        """Kulcs -> megjelenő név azokra, akikre szólnunk kell."""
+        online = {}
+        if anyone:
+            for c in clients:
+                if c.get("client_type") == "1":   # query bot, nem ember
+                    continue
+                uid = c.get("client_unique_identifier", "")
+                nick = c.get("client_nickname", "?")
+                online[uid or ("n:" + nick.lower())] = nick
+        else:
+            for f in self.watch:
+                disp = friend_present(f, clients)
+                if disp:
+                    online[friend_key(f)] = disp
+        return online
+
     def _check_friends(self):
-        if not self.watch:
+        anyone = bool(getattr(self, "notify_anyone", None)
+                      and self.notify_anyone.get())
+        if not anyone and not self.watch:
             self._friends_online = None
             return
         clients = list(self.clients.values())
-        online = {}
-        for f in self.watch:
-            disp = friend_present(f, clients)
-            if disp:
-                online[friend_key(f)] = disp
+        online = self._watch_targets(clients, anyone)
         prev = self._friends_online
         self._friends_online = set(online)
         if prev is None or not self.notify_on.get():
             return
         for key, disp in online.items():
             if key not in prev:
-                self._notify("Haver online",
-                             f"{disp} feljött a szerverre.")
+                if anyone:
+                    self._notify("Valaki feljött",
+                                 f"{disp} fent van a szerveren.")
+                else:
+                    self._notify("Haver online",
+                                 f"{disp} feljött a szerverre.")
 
     def _notify(self, title, msg):
         try:
             self.bell()
         except tk.TclError:
             pass
-        if notify_windows(title, msg):
+        mode = self.settings.get("notify_mode", "bubble")
+        if mode == "windows" and notify_windows(title, msg):
             return
         self._tk_toast(title, msg)
 
@@ -3231,6 +3287,43 @@ def make_icon(master, scale=4) -> tk.PhotoImage:
         rows.extend(["{" + row + "}"] * scale)
     img.put(" ".join(rows))
     return img
+
+
+def write_ico(path, sizes=(16, 32)):
+    """Valódi .ico fájl a szellem ikonból (átlátszó háttérrel), csomag nélkül.
+    A Windows tálca ehhez igazodik; az iconphoto önmagában nem mindig elég."""
+    import struct
+    body = (0x2f, 0x6f, 0xb0)  # kék test (R, G, B)
+    grid = GHOST_ICON
+    n = len(grid)
+    images = []
+    for s in sizes:
+        sc = max(1, s // n)
+        w = h = n * sc
+        px = bytearray()
+        for y in range(h - 1, -1, -1):          # alulról felfelé
+            gy = y // sc
+            for x in range(w):
+                if grid[gy][x // sc] == "#":
+                    px += bytes((body[2], body[1], body[0], 0xff))
+                else:
+                    px += bytes((0, 0, 0, 0))     # átlátszó
+        stride = ((w + 31) // 32) * 4
+        mask = bytes(stride * h)                  # csupa 0: az alfa dönt
+        hdr = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0,
+                          len(px) + len(mask), 0, 0, 0, 0)
+        images.append((w, h, hdr + bytes(px) + mask))
+    out = bytearray(struct.pack("<HHH", 0, 1, len(images)))
+    offset = 6 + 16 * len(images)
+    for (w, h, data) in images:
+        out += struct.pack("<BBBBHHII", 0 if w >= 256 else w,
+                           0 if h >= 256 else h, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    for (_, _, data) in images:
+        out += data
+    with open(path, "wb") as f:
+        f.write(out)
+    return path
 
 
 def set_windows_app_id():
