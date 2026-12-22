@@ -2529,6 +2529,8 @@ class App(tk.Tk):
             value=int(self.settings.get("notify_interval", 30)))
         self.notify_anyone = tk.BooleanVar(
             value=bool(self.settings.get("notify_anyone")))
+        self.notify_leave = tk.BooleanVar(
+            value=bool(self.settings.get("notify_leave", True)))
         ttk.Checkbutton(
             tab, text="Értesítés bekapcsolva",
             variable=self.notify_on, command=self._notify_save).pack(
@@ -2538,6 +2540,10 @@ class App(tk.Tk):
                       "figyelt haverok)",
             variable=self.notify_anyone, command=self._notify_anyone_changed
             ).pack(anchor="w", pady=(2, 0))
+        ttk.Checkbutton(
+            tab, text="Lelépéskor is szóljon",
+            variable=self.notify_leave, command=self._notify_save).pack(
+            anchor="w", pady=(2, 0))
         ttk.Label(tab, style="Muted.TLabel", wraplength=600, justify="left",
                   text="Ehhez a programnak csatlakozva kell lennie arra a "
                        "szerverre, amelyiken figyelsz (válaszd ki fent a "
@@ -2596,6 +2602,8 @@ class App(tk.Tk):
         self.settings["notify_on"] = bool(self.notify_on.get())
         if hasattr(self, "notify_anyone"):
             self.settings["notify_anyone"] = bool(self.notify_anyone.get())
+        if hasattr(self, "notify_leave"):
+            self.settings["notify_leave"] = bool(self.notify_leave.get())
         if hasattr(self, "notify_mode"):
             self.settings["notify_mode"] = self.notify_mode.get()
         try:
@@ -2709,7 +2717,7 @@ class App(tk.Tk):
         clients = list(self.clients.values())
         online = self._watch_targets(clients, anyone)
         prev = self._friends_online
-        self._friends_online = set(online)
+        self._friends_online = dict(online)
         if prev is None or not self.notify_on.get():
             return
         for key, disp in online.items():
@@ -2720,6 +2728,11 @@ class App(tk.Tk):
                 else:
                     self._notify("Haver online",
                                  f"{disp} feljött a szerverre.")
+        if getattr(self, "notify_leave", None) and self.notify_leave.get():
+            for key, disp in prev.items():
+                if key not in online:
+                    self._notify("Lelépett",
+                                 f"{disp} lelépett a szerverről.")
 
     def _notify(self, title, msg):
         try:
@@ -2750,9 +2763,14 @@ class App(tk.Tk):
         w, h = win.winfo_width(), win.winfo_height()
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         win.geometry(f"+{sw - w - 20}+{sh - h - 60}")
+        try:                                   # jöjjön elő játék közben is
+            win.lift()
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
         for wdg in (win, frame, inner):
             wdg.bind("<Button-1>", lambda e: win.destroy())
-        win.after(8000, lambda: win.winfo_exists() and win.destroy())
+        win.after(4000, lambda: win.winfo_exists() and win.destroy())
 
     def _build_welcome(self, parent):
         """Kezdőpanel az üres lista helyén: itt választod ki, mivel kezdesz."""
