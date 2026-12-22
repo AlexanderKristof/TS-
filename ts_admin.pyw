@@ -2459,7 +2459,33 @@ class App(tk.Tk):
         ProfileDialog(self, self.profiles, saved)
 
     # ---- kapcsolat ----------------------------------------------------
+    def _cooldown_connect(self, sec=6):
+        """A Csatlakozás gomb pár másodpercig letiltva marad (flood-védelem),
+        közben visszaszámlál. Így nem lehet gyorsan újrapróbálni, ami a
+        szerver flood-tiltását váltaná ki."""
+        if getattr(self, "_cooldown_job", None):
+            self.after_cancel(self._cooldown_job)
+            self._cooldown_job = None
+        self._cooldown_left = int(sec)
+        self.btn_connect.config(state="disabled")
+        self._cooldown_tick()
+
+    def _cooldown_tick(self):
+        if self.query:                      # közben sikerült csatlakozni
+            self.btn_connect.config(text="Csatlakozás")
+            self._cooldown_job = None
+            return
+        if self._cooldown_left <= 0:
+            self.btn_connect.config(state="normal", text="Csatlakozás")
+            self._cooldown_job = None
+            return
+        self.btn_connect.config(text=f"Várj {self._cooldown_left} mp")
+        self._cooldown_left -= 1
+        self._cooldown_job = self.after(1000, self._cooldown_tick)
+
     def _connect(self):
+        if getattr(self, "_cooldown_job", None):   # még tart a várakozás
+            return
         name = self.profile_var.get()
         prof = next((p for p in self.profiles if p["name"] == name), None)
         if not prof:
@@ -2507,8 +2533,9 @@ class App(tk.Tk):
             self._refresh()
 
         def fail(e):
-            self.btn_connect.config(state="normal")
             self.status.config(text="Nincs kapcsolat", foreground=self.bad)
+            # flood-védelem: pár másodpercig ne lehessen újrapróbálni
+            self._cooldown_connect(6)
             messagebox.showerror(APP_NAME, f"Nem sikerült csatlakozni:\n\n{e}",
                                  parent=self)
 
