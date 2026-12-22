@@ -468,6 +468,9 @@ def choose(parent, title, text, options):
         ttk.Button(row, text=label, command=lambda i=i: pick(i)).pack(
             side="left", padx=4)
     win.bind("<Escape>", lambda e: win.destroy())
+    apply_to = getattr(parent, "apply_theme_to", None)
+    if apply_to:
+        apply_to(win)
     win.update_idletasks()
     x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_width()) // 2
     y = parent.winfo_rooty() + (parent.winfo_height() -
@@ -541,12 +544,12 @@ class ProfileDialog(tk.Toplevel):
                         "frissítéskor lép be egy pillanatra (nem növeli a "
                         "kliensszámot)", variable=self.stealth).grid(
             row=len(self.FIELDS) + 4, column=0, columnspan=2, sticky="w")
-        ttk.Label(right, foreground="#666", wraplength=380, justify="left",
+        ttk.Label(right, style="Muted.TLabel", wraplength=380, justify="left",
                   text="Lopakodó módban minden frissítés egy rövid belépés a "
                        "szerver naplójában – állíts 10–15 mp-es frissítést."
                   ).grid(row=len(self.FIELDS) + 5, column=0, columnspan=2,
                          sticky="w")
-        ttk.Label(right, foreground="#666", wraplength=380, justify="left",
+        ttk.Label(right, style="Muted.TLabel", wraplength=380, justify="left",
                   text="raw = 10011-es port, ssh = 10022-es port. A szerver "
                        "portja az, amit a könyvjelzőben látsz a cím után "
                        "(alapból 9987). Ha a jelszót nem mented, minden "
@@ -561,6 +564,9 @@ class ProfileDialog(tk.Toplevel):
             self._load(0)
         else:
             self._new()
+        apply_to = getattr(master, "apply_theme_to", None)
+        if apply_to:
+            apply_to(self)
         self.grab_set()
 
     def _refresh_list(self):
@@ -1342,6 +1348,47 @@ def windows_autostart(cfg, enable: bool) -> str:
 # Fő ablak
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Témák (nappali / éjszakai mód)
+# ---------------------------------------------------------------------------
+
+SETTINGS_FILE = CONFIG_DIR / "beallitasok.json"
+
+THEMES = {
+    "light": {
+        "bg": "#f1f1f1", "fg": "#1b1b1b", "field": "#ffffff",
+        "field_fg": "#1b1b1b", "sel": "#cfe0ff", "sel_fg": "#000000",
+        "tree": "#ffffff", "tree_fg": "#1b1b1b", "head": "#e4e4e4",
+        "tab": "#dedede", "btn": "#e4e4e4", "btn_active": "#d4d4d4",
+        "border": "#bdbdbd", "muted": "#5a5a5a", "accent": "#2a6fb0",
+        "ok": "#0a7a2a", "bad": "#b00000", "warn": "#9a6000",
+        "spacer": "#888888", "away": "#999999",
+    },
+    "dark": {
+        "bg": "#1f2329", "fg": "#e6e6e6", "field": "#2b3039",
+        "field_fg": "#e6e6e6", "sel": "#3a5a8c", "sel_fg": "#ffffff",
+        "tree": "#262b32", "tree_fg": "#e6e6e6", "head": "#2f353d",
+        "tab": "#2b3039", "btn": "#333a44", "btn_active": "#3d4650",
+        "border": "#3a4049", "muted": "#9aa0aa", "accent": "#6fb0ff",
+        "ok": "#5fd38a", "bad": "#ff6b6b", "warn": "#e2b45e",
+        "spacer": "#808892", "away": "#878d98",
+    },
+}
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data: dict):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False),
+                             encoding="utf-8")
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1350,10 +1397,16 @@ class App(tk.Tk):
         self.iconphoto(True, self.icon)
         self.geometry("1120x780")
         self.minsize(800, 480)
-        style = ttk.Style(self)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("Treeview", rowheight=22)
+        self._style = ttk.Style(self)
+        if "clam" in self._style.theme_names():
+            self._style.theme_use("clam")
+        self._style.configure("Treeview", rowheight=22)
+        self.settings = load_settings()
+        self.theme_name = self.settings.get("theme", "light")
+        _t = THEMES[self.theme_name]
+        # a felületépítés ezeket már használja:
+        self.ok, self.bad, self.warn = _t["ok"], _t["bad"], _t["warn"]
+        self.muted, self.accent = _t["muted"], _t["accent"]
 
         self.profiles = load_profiles()
         self.query = None
@@ -1370,6 +1423,7 @@ class App(tk.Tk):
 
         threading.Thread(target=self._worker, daemon=True).start()
         self._build_ui()
+        self._apply_theme(self.theme_name)
         self._reload_profile_combo()
         self.after(100, self._poll_results)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1417,6 +1471,118 @@ class App(tk.Tk):
         messagebox.showerror(APP_NAME, str(e), parent=self)
 
     # ---- felület ------------------------------------------------------
+    def _toggle_theme(self):
+        self.theme_name = "dark" if self.night.get() else "light"
+        self.settings["theme"] = self.theme_name
+        save_settings(self.settings)
+        self._apply_theme(self.theme_name)
+
+    def _theme_walk(self, w, t):
+        for ch in w.winfo_children():
+            cls = ch.winfo_class()
+            try:
+                if cls == "Listbox":
+                    ch.configure(bg=t["field"], fg=t["field_fg"],
+                                 selectbackground=t["sel"],
+                                 selectforeground=t["sel_fg"],
+                                 highlightbackground=t["border"])
+                elif cls == "Text":
+                    ch.configure(bg=t["field"], fg=t["field_fg"],
+                                 insertbackground=t["fg"],
+                                 selectbackground=t["sel"],
+                                 selectforeground=t["sel_fg"],
+                                 highlightbackground=t["border"])
+                elif cls == "Canvas":
+                    ch.configure(bg=t["bg"], highlightbackground=t["bg"])
+                elif cls in ("Toplevel", "Tk"):
+                    ch.configure(background=t["bg"])
+            except tk.TclError:
+                pass
+            self._theme_walk(ch, t)
+
+    def apply_theme_to(self, widget):
+        """Egy külön ablak (pl. párbeszéd) színezése az aktuális témára."""
+        t = THEMES.get(self.theme_name, THEMES["light"])
+        try:
+            widget.configure(background=t["bg"])
+        except tk.TclError:
+            pass
+        self._theme_walk(widget, t)
+
+    def _apply_theme(self, name):
+        t = THEMES.get(name, THEMES["light"])
+        self.theme_name = name
+        self.ok, self.bad, self.warn = t["ok"], t["bad"], t["warn"]
+        self.muted, self.accent = t["muted"], t["accent"]
+        s = self._style
+        s.configure(".", background=t["bg"], foreground=t["fg"],
+                    fieldbackground=t["field"], bordercolor=t["border"],
+                    lightcolor=t["border"], darkcolor=t["border"])
+        s.configure("TFrame", background=t["bg"])
+        s.configure("TLabel", background=t["bg"], foreground=t["fg"])
+        s.configure("Muted.TLabel", background=t["bg"], foreground=t["muted"])
+        s.configure("TButton", background=t["btn"], foreground=t["fg"],
+                    bordercolor=t["border"])
+        s.map("TButton",
+              background=[("active", t["btn_active"]), ("disabled", t["bg"])],
+              foreground=[("disabled", t["muted"])])
+        s.configure("Big.TButton", background=t["btn"], foreground=t["fg"])
+        s.map("Big.TButton", background=[("active", t["btn_active"])])
+        s.configure("TCheckbutton", background=t["bg"], foreground=t["fg"])
+        s.map("TCheckbutton", background=[("active", t["bg"])],
+              foreground=[("disabled", t["muted"])])
+        s.configure("TLabelframe", background=t["bg"], bordercolor=t["border"])
+        s.configure("TLabelframe.Label", background=t["bg"],
+                    foreground=t["fg"])
+        s.configure("TNotebook", background=t["bg"], bordercolor=t["border"])
+        s.configure("TNotebook.Tab", background=t["tab"], foreground=t["fg"],
+                    bordercolor=t["border"])
+        s.map("TNotebook.Tab", background=[("selected", t["bg"])],
+              foreground=[("selected", t["fg"])])
+        s.configure("TEntry", fieldbackground=t["field"],
+                    foreground=t["field_fg"], insertcolor=t["fg"],
+                    bordercolor=t["border"])
+        s.map("TEntry", fieldbackground=[("readonly", t["bg"])],
+              foreground=[("readonly", t["muted"])])
+        s.configure("TSpinbox", fieldbackground=t["field"],
+                    foreground=t["field_fg"], background=t["btn"],
+                    arrowcolor=t["fg"], insertcolor=t["fg"],
+                    bordercolor=t["border"])
+        s.configure("TCombobox", fieldbackground=t["field"],
+                    foreground=t["field_fg"], background=t["btn"],
+                    arrowcolor=t["fg"], bordercolor=t["border"])
+        s.map("TCombobox",
+              fieldbackground=[("readonly", t["field"])],
+              foreground=[("readonly", t["field_fg"])],
+              selectbackground=[("readonly", t["sel"])],
+              selectforeground=[("readonly", t["sel_fg"])])
+        s.configure("Treeview", background=t["tree"], fieldbackground=t["tree"],
+                    foreground=t["tree_fg"])
+        s.map("Treeview", background=[("selected", t["sel"])],
+              foreground=[("selected", t["sel_fg"])])
+        s.configure("Treeview.Heading", background=t["head"],
+                    foreground=t["fg"], bordercolor=t["border"])
+        s.map("Treeview.Heading", background=[("active", t["head"])])
+        s.configure("TScrollbar", background=t["btn"], troughcolor=t["bg"],
+                    arrowcolor=t["fg"], bordercolor=t["border"])
+        s.map("TScrollbar", background=[("active", t["btn_active"])])
+        s.configure("TProgressbar", background=t["accent"],
+                    troughcolor=t["field"], bordercolor=t["border"])
+        self.configure(background=t["bg"])
+        self.option_add("*TCombobox*Listbox.background", t["field"])
+        self.option_add("*TCombobox*Listbox.foreground", t["field_fg"])
+        self.option_add("*TCombobox*Listbox.selectBackground", t["sel"])
+        self.option_add("*TCombobox*Listbox.selectForeground", t["sel_fg"])
+        self._theme_walk(self, t)
+        self.tree.tag_configure("spacer", foreground=t["spacer"])
+        self.tree.tag_configure("away", foreground=t["away"])
+        self.tree.tag_configure("query", foreground=t["accent"])
+        self.tree.tag_configure("channel", foreground=t["fg"])
+        # a státuszsor színét frissen tartjuk
+        cur = str(self.status.cget("foreground"))
+        if cur in ("#a00", "#b00000", "#ff6b6b"):
+            self.status.configure(foreground=self.bad)
+
     def _build_ui(self):
         top = ttk.Frame(self, padding=(8, 8, 8, 4))
         top.pack(fill="x")
@@ -1438,10 +1604,13 @@ class App(tk.Tk):
         self.interval = tk.IntVar(value=5)
         ttk.Spinbox(top, from_=3, to=120, width=4,
                     textvariable=self.interval).pack(side="left")
+        self.night = tk.BooleanVar(value=(self.theme_name == "dark"))
+        ttk.Checkbutton(top, text="🌙 Éjszakai mód", variable=self.night,
+                        command=self._toggle_theme).pack(side="right")
         bottom = ttk.Frame(self, padding=(8, 0, 8, 6))
         bottom.pack(side="bottom", fill="x")
         self.status = ttk.Label(bottom, text="Nincs kapcsolat",
-                                foreground="#a00")
+                                foreground=self.bad)
         self.status.pack(side="left")
 
         self.nb = ttk.Notebook(self)
@@ -1658,7 +1827,7 @@ class App(tk.Tk):
         ttk.Button(row, text="Új kulcs", command=self._own_new_token).pack(
             side="left", padx=4)
         self.own_token_hint = ttk.Label(
-            f4, foreground="#555", wraplength=420, justify="left", text="")
+            f4, style="Muted.TLabel", wraplength=420, justify="left", text="")
         self.own_token_hint.pack(anchor="w")
 
         # 4. haverok
@@ -1680,7 +1849,7 @@ class App(tk.Tk):
                             padding=8)
         f6.pack(fill="x", pady=8)
         f6.columnconfigure(1, weight=1)
-        ttk.Label(f6, wraplength=440, justify="left", foreground="#555",
+        ttk.Label(f6, wraplength=440, justify="left", style="Muted.TLabel",
                   text="duckdns.org → belépés → név megadása ('add domain') "
                        "→ ide a nevet és a tokent. Utána magától frissül."
                   ).grid(
@@ -1730,7 +1899,7 @@ class App(tk.Tk):
                         variable=self.own_remote,
                         command=self._own_toggle_remote).pack(anchor="w",
                                                               pady=(6, 0))
-        self.remote_info = ttk.Label(f8, foreground="#555", wraplength=440,
+        self.remote_info = ttk.Label(f8, style="Muted.TLabel", wraplength=440,
                                      justify="left", text="")
         self.remote_info.pack(anchor="w")
         row = ttk.Frame(f8)
@@ -1747,7 +1916,7 @@ class App(tk.Tk):
             self.btn_winauto.config(text="Indulás a Windows-zal",
                                     state="disabled")
             self.winauto_label.config(text="(csak Windowson)",
-                                      foreground="#666")
+                                      foreground=self.muted)
         else:
             self.btn_winauto.config(
                 text="Kikapcsolás" if on else
@@ -1755,7 +1924,7 @@ class App(tk.Tk):
                 state="normal")
             self.winauto_label.config(
                 text="BE: gépinduláskor magától indul" if on else "",
-                foreground="#070")
+                foreground=self.ok)
         if self.own_remote.get():
             try:
                 me = local_ip()
@@ -1803,7 +1972,7 @@ class App(tk.Tk):
                 ["Mehet", "Mégse"]) == 0:
             return
         self.btn_winauto.config(state="disabled")
-        self.winauto_label.config(text="Beállítás…", foreground="#a60")
+        self.winauto_label.config(text="Beállítás…", foreground=self.warn)
 
         def ok(_):
             self.own["windows_autostart"] = enable
@@ -1860,7 +2029,7 @@ class App(tk.Tk):
         if text:
             self.clipboard_clear()
             self.clipboard_append(text)
-            self.status.config(text="Vágólapra másolva", foreground="#070")
+            self.status.config(text="Vágólapra másolva", foreground=self.ok)
 
     def _own_update_texts(self):
         cfg = self.own
@@ -1911,12 +2080,12 @@ class App(tk.Tk):
         running = own_running(self.own)
         if not self.own_busy:
             if running:
-                self.own_state.config(text="● A szerver fut", foreground="#070")
+                self.own_state.config(text="● A szerver fut", foreground=self.ok)
             elif own_installed(self.own):
-                self.own_state.config(text="● Leállítva", foreground="#a00")
+                self.own_state.config(text="● Leállítva", foreground=self.bad)
             else:
                 self.own_state.config(text="Előbb telepítsd a szervert.",
-                                      foreground="#666")
+                                      foreground=self.muted)
         inst = own_installed(self.own)
         idle = not self.own_busy
         self.btn_own_start.config(
@@ -1947,7 +2116,7 @@ class App(tk.Tk):
 
     def _own_set_busy(self, text):
         self.own_busy = True
-        self.own_state.config(text=text, foreground="#a60")
+        self.own_state.config(text=text, foreground=self.warn)
 
     def _own_open_folder(self):
         folder = Path(self.own["install_dir"])
@@ -2030,11 +2199,11 @@ class App(tk.Tk):
                 save_own(self.own)
                 self._own_update_texts()
                 self.status.config(text="Szerverbeállítások mentve",
-                                   foreground="#070")
+                                   foreground=self.ok)
             self._own_thread(lambda: configure_server(self.own), ok)
         else:
             self.status.config(text="Beállítások mentve (indításkor "
-                               "érvényesülnek)", foreground="#070")
+                               "érvényesülnek)", foreground=self.ok)
 
     def _own_start(self, auto=False):
         if self.own_busy or own_running(self.own):
@@ -2060,13 +2229,13 @@ class App(tk.Tk):
                     self.own.get("duckdns_token"):
                 self._own_duck_update(silent=True)
             self.status.config(text="A saját szerver elindult",
-                               foreground="#070")
+                               foreground=self.ok)
 
         def fail(e):
             if auto:
                 self.own_busy = False
                 self.status.config(text=f"A saját szerver nem indult: {e}",
-                                   foreground="#a00")
+                                   foreground=self.bad)
             else:
                 self._own_error(e)
 
@@ -2084,7 +2253,7 @@ class App(tk.Tk):
             self.own_proc = None
             self.own_busy = False
             self.status.config(text="A saját szerver leállt",
-                               foreground="#070")
+                               foreground=self.ok)
 
         self._own_thread(lambda: stop_server(self.own, proc), ok)
 
@@ -2131,7 +2300,7 @@ class App(tk.Tk):
                 note = ("\n\nEz nem nyilvános cím – úgy tűnik, a "
                         "szolgáltatód CGNAT-ot használ, így kívülről nem "
                         "érhető el a géped.")
-            self.status.config(text=f"Nyilvános IP: {ip}", foreground="#070")
+            self.status.config(text=f"Nyilvános IP: {ip}", foreground=self.ok)
             if note:
                 messagebox.showwarning(APP_NAME, f"Nyilvános IP: {ip}{note}",
                                        parent=self)
@@ -2151,18 +2320,18 @@ class App(tk.Tk):
         def ok(_):
             self.duck_status.config(
                 text=f"Frissítve {datetime.now().strftime('%H:%M')}",
-                foreground="#070")
+                foreground=self.ok)
 
         def fail(e):
             self.duck_status.config(text="Hiba a frissítéskor",
-                                    foreground="#a00")
+                                    foreground=self.bad)
             if not silent:
                 messagebox.showerror(APP_NAME, f"DuckDNS: {e}", parent=self)
 
         self._own_thread(lambda: duckdns_update(domain, token), ok, fail)
 
     def _own_upnp(self):
-        self.status.config(text="Router keresése…", foreground="#a60")
+        self.status.config(text="Router keresése…", foreground=self.warn)
 
         def ok(res):
             wan = res.get("wan_ip", "")
@@ -2178,11 +2347,11 @@ class App(tk.Tk):
                 messagebox.showwarning(APP_NAME, msg, parent=self)
             else:
                 messagebox.showinfo(APP_NAME, msg, parent=self)
-            self.status.config(text="Port-nyitás kész", foreground="#070")
+            self.status.config(text="Port-nyitás kész", foreground=self.ok)
 
         def fail(e):
             self.status.config(text="Automatikus port-nyitás nem sikerült",
-                               foreground="#a00")
+                               foreground=self.bad)
             messagebox.showwarning(APP_NAME, str(e), parent=self)
 
         self._own_thread(lambda: upnp_open_ports(self.own), ok, fail)
@@ -2216,7 +2385,7 @@ class App(tk.Tk):
                 return
         if self.query:
             self._disconnect()
-        self.status.config(text="Csatlakozás…", foreground="#a60")
+        self.status.config(text="Csatlakozás…", foreground=self.warn)
         self.btn_connect.config(state="disabled")
 
         stealth = bool(prof.get("stealth"))
@@ -2241,14 +2410,14 @@ class App(tk.Tk):
             except (tk.TclError, ValueError):
                 pass
             self.status.config(text=f"Kapcsolódva: {prof['name']} "
-                               f"({mode})", foreground="#070")
+                               f"({mode})", foreground=self.ok)
             self.welcome.place_forget()
             self.btn_disconnect.config(state="normal")
             self._refresh()
 
         def fail(e):
             self.btn_connect.config(state="normal")
-            self.status.config(text="Nincs kapcsolat", foreground="#a00")
+            self.status.config(text="Nincs kapcsolat", foreground=self.bad)
             messagebox.showerror(APP_NAME, f"Nem sikerült csatlakozni:\n\n{e}",
                                  parent=self)
 
@@ -2266,7 +2435,7 @@ class App(tk.Tk):
             self.after_cancel(self.refresh_after)
             self.refresh_after = None
         self.refresh_busy = False
-        self.status.config(text=text, foreground="#a00")
+        self.status.config(text=text, foreground=self.bad)
         self.btn_connect.config(state="normal")
         self.btn_disconnect.config(state="disabled")
         self.clients, self.channels = {}, []
@@ -2283,7 +2452,7 @@ class App(tk.Tk):
         self.welcome = ttk.Frame(parent, padding=24, relief="groove")
         ttk.Label(self.welcome, text="Mit szeretnél csinálni?",
                   font=("TkDefaultFont", 14, "bold")).pack(pady=(0, 4))
-        ttk.Label(self.welcome, foreground="#555", justify="center",
+        ttk.Label(self.welcome, style="Muted.TLabel", justify="center",
                   text="Mindkettő benne van a programban: bármikor válthatsz,"
                        "\nés egyszerre is használhatod őket.").pack(
             pady=(0, 16))
@@ -2295,7 +2464,7 @@ class App(tk.Tk):
         ttk.Button(row, style="Big.TButton", command=self._welcome_own,
                    text="Saját szerver a gépemen\n(max. 12 fő, ingyenes)"
                    ).pack(side="left", padx=8)
-        self.welcome_hint = ttk.Label(self.welcome, foreground="#555",
+        self.welcome_hint = ttk.Label(self.welcome, style="Muted.TLabel",
                                       justify="center", text="")
         self._show_welcome()
 
@@ -2393,7 +2562,7 @@ class App(tk.Tk):
             if isinstance(e, QueryError) and e.id not in (3329, 3331):
                 self._schedule_refresh()
                 self.status.config(text=f"Frissítési hiba: {e.msg}",
-                                   foreground="#a60")
+                                   foreground=self.warn)
                 return
             self._show_error(e)
             self._set_disconnected("Kapcsolat megszakadt")
@@ -2542,7 +2711,7 @@ class App(tk.Tk):
 
         def ok(_):
             if done_text:
-                self.status.config(text=done_text, foreground="#070")
+                self.status.config(text=done_text, foreground=self.ok)
             self.after(300, self._quick_refresh)
 
         self.bg(lambda: fn(q), ok)
@@ -2585,6 +2754,7 @@ class App(tk.Tk):
             win = tk.Toplevel(self)
             win.title(f"Infó – {info.get('client_nickname', '')}")
             win.transient(self)
+            win.after_idle(lambda: self.apply_theme_to(win))
             txt = tk.Text(win, width=80, height=len(rows) + 1, wrap="word")
             txt.pack(fill="both", expand=True, padx=8, pady=8)
             for k, v in rows:
@@ -2624,6 +2794,7 @@ class App(tk.Tk):
         win = tk.Toplevel(self)
         win.title(f"Áthelyezés – {c['client_nickname']}")
         win.transient(self)
+        win.after_idle(lambda: self.apply_theme_to(win))
         lb = tk.Listbox(win, width=50, height=20)
         lb.pack(fill="both", expand=True, padx=8, pady=8)
         cids = []
@@ -2674,6 +2845,7 @@ class App(tk.Tk):
         win = tk.Toplevel(self)
         win.title(f"Ban – {c['client_nickname']}")
         win.transient(self)
+        win.after_idle(lambda: self.apply_theme_to(win))
         frm = ttk.Frame(win, padding=10)
         frm.pack(fill="both", expand=True)
         ttk.Label(frm, text=f"Kitiltás: {c['client_nickname']}",
@@ -2747,7 +2919,7 @@ class App(tk.Tk):
         q, banid = self.query, sel[0]
 
         def ok(_):
-            self.status.config(text="Ban feloldva", foreground="#070")
+            self.status.config(text="Ban feloldva", foreground=self.ok)
             self._load_bans()
 
         self.bg(lambda: q.cmd("bandel", banid=banid), ok)

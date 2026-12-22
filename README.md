@@ -23,6 +23,7 @@ A program a szerver admin felületén (ServerQuery) keresztül csatlakozik, ezé
 - **Több szerverprofil:** ha több szerveren is admin vagy, mindegyiknek külön profilja lehet.
 - **Automatikus csatlakozás:** ha egy profilnál bepipálod, a program indításkor magától csatlakozik.
 - **Saját szerver:** egy kattintással TeamSpeak szervert futtathatsz a saját gépeden (lásd lent).
+- **Éjszakai mód:** fent jobbra a „🌙 Éjszakai mód” kapcsolóval sötét témára válthatsz; a program megjegyzi.
 
 Minden része ingyenes: a program, a Python, a TeamSpeak 3 szerver (otthoni, nem kereskedelmi használatra, legfeljebb 32 fővel) és a DuckDNS is.
 
