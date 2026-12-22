@@ -23,6 +23,7 @@ A program a szerver admin felületén (ServerQuery) keresztül csatlakozik, ezé
 - **Több szerverprofil:** ha több szerveren is admin vagy, mindegyiknek külön profilja lehet.
 - **Automatikus csatlakozás:** ha egy profilnál bepipálod, a program indításkor magától csatlakozik.
 - **Saját szerver:** egy kattintással TeamSpeak szervert futtathatsz a saját gépeden (lásd lent).
+- **Értesítés:** megadhatod, mely haverokat figyelje, és a program szól (Windows értesítés), ha valamelyik feljön. Minimalizálva is figyel, és ilyenkor ritkábban kérdez le, hogy alig terhelje a gépet.
 - **Éjszakai mód:** fent jobbra a „🌙 Éjszakai mód” kapcsolóval sötét témára válthatsz; a program megjegyzi.
 
 Minden része ingyenes: a program, a Python, a TeamSpeak 3 szerver (otthoni, nem kereskedelmi használatra, legfeljebb 32 fővel) és a DuckDNS is.
@@ -126,7 +127,7 @@ Röviden, a Saját szerver fül **Folyamatos üzem** részében:
 - **Indulás a Windows-zal (bejelentkezés nélkül is):** a szerver a gép bekapcsolásakor magától elindul, és a DuckDNS címet is a Windows frissíti 5 percenként, a program futása nélkül is. A beállítás rendszergazdai engedélyt kér, és tűzfalszabályokat is létrehoz.
 - **Kezelés másik gépről (otthoni hálózatból):** a PC-dről, titkosított SSH kapcsolaton keresztül kezelheted a laptopon futó szervert.
 
-### Korlátok
+### Értesítés, ha egy haver feljön\n\nAz **Értesítés** fülön:\n\n1. Kapcsold be: „Szóljon, ha egy figyelt haver feljön a szerverre”.\n2. Add hozzá a haverokat: **A fent lévőkből…** (a jelenleg online emberek közül) vagy **Név szerint…**.\n3. A program akkor szól, amikor egy figyelt haver **feljön** (nem szól a már fent lévőkre).\n\nEhhez a programnak csatlakozva kell lennie arra a szerverre. A legkényelmesebb, ha a profilnál bekapcsolod az **Automatikus csatlakozás** és a **Lopakodó mód** opciót, a programot pedig minimalizálva hagyod (**Kis méret (háttérben figyel)** gomb). Minimalizálva ritkábban kérdez le, így alig használ erőforrást. A Windows értesítés a Műveletközponton át jelenik meg; ha az nem elérhető, a program egy kis buborékot mutat a képernyő sarkában.\n\n### Korlátok
 
 - Ingyenes licenccel egy gépen egyszerre csak egy TeamSpeak szerver futhat.
 - A szerver ServerQuery felülete csak a saját gépedről érhető el, kívülről nem.

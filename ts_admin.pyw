@@ -1349,6 +1349,63 @@ def windows_autostart(cfg, enable: bool) -> str:
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
+# Értesítés: szól, ha egy figyelt haver feljön
+# ---------------------------------------------------------------------------
+
+_TOAST_PS = (
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI."
+    "Notifications, ContentType=WindowsRuntime] > $null;"
+    "$x=[Windows.UI.Notifications.ToastNotificationManager]::"
+    "GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::"
+    "ToastText02);$t=$x.GetElementsByTagName('text');"
+    "$t.Item(0).AppendChild($x.CreateTextNode($env:TSA_TITLE)) > $null;"
+    "$t.Item(1).AppendChild($x.CreateTextNode($env:TSA_MSG)) > $null;"
+    "$n=[Windows.UI.Notifications.ToastNotification]::new($x);"
+    "[Windows.UI.Notifications.ToastNotificationManager]::"
+    "CreateToastNotifier('TS Admin').Show($n);"
+)
+
+
+def notify_windows(title: str, msg: str) -> bool:
+    """Windows Műveletközpont értesítés, külső csomag nélkül (PowerShell).
+    Igaz, ha sikerült elindítani; hamis minden más rendszeren."""
+    if platform.system() != "Windows":
+        return False
+    env = dict(os.environ, TSA_TITLE=str(title)[:120], TSA_MSG=str(msg)[:250])
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle",
+             "Hidden", "-Command", _TOAST_PS],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=0x08000000)  # CREATE_NO_WINDOW
+        return True
+    except OSError:
+        return False
+
+
+def friend_present(friend: dict, clients):
+    """Ha a figyelt haver fent van, a megjelenő nevét adja, különben None.
+    Elsődlegesen az egyedi azonosító (UID) alapján, különben név szerint."""
+    uid = (friend.get("uid") or "").strip()
+    name = (friend.get("name") or "").strip().lower()
+    for c in clients:
+        if c.get("client_type") == "1":  # query kliens (bot), nem ember
+            continue
+        nick = c.get("client_nickname", "")
+        if uid and c.get("client_unique_identifier") == uid:
+            return nick or friend.get("name")
+        if not uid and name and nick.lower() == name:
+            return nick or friend.get("name")
+    return None
+
+
+def friend_key(friend: dict) -> str:
+    uid = (friend.get("uid") or "").strip()
+    return uid or ("n:" + (friend.get("name") or "").strip().lower())
+
+
+# ---------------------------------------------------------------------------
 # Témák (nappali / éjszakai mód)
 # ---------------------------------------------------------------------------
 
@@ -1407,6 +1464,9 @@ class App(tk.Tk):
         # a felületépítés ezeket már használja:
         self.ok, self.bad, self.warn = _t["ok"], _t["bad"], _t["warn"]
         self.muted, self.accent = _t["muted"], _t["accent"]
+        self.watch = [dict(w) for w in self.settings.get("watch", [])]
+        self._friends_online = None
+        self._minimized = False
 
         self.profiles = load_profiles()
         self.query = None
@@ -1427,6 +1487,8 @@ class App(tk.Tk):
         self._reload_profile_combo()
         self.after(100, self._poll_results)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Unmap>", self._on_visibility)
+        self.bind("<Map>", self._on_visibility)
         auto = next((p for p in self.profiles if p.get("autoconnect") and
                      p.get("save_password") and p.get("password")), None)
         if auto:
@@ -1734,6 +1796,7 @@ class App(tk.Tk):
             side="left", padx=4)
 
         self._build_own_tab()
+        self._build_notify_tab()
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
 
     # ---- saját szerver fül ---------------------------------------------
@@ -2403,6 +2466,7 @@ class App(tk.Tk):
             self.query, self.groups = res
             self.profile = prof
             self.refresh_count = 0
+            self._friends_online = None
             mode = "lopakodó mód" if stealth else "láthatatlanul"
             try:
                 if stealth and int(self.interval.get()) < 10:
@@ -2439,10 +2503,200 @@ class App(tk.Tk):
         self.btn_connect.config(state="normal")
         self.btn_disconnect.config(state="disabled")
         self.clients, self.channels = {}, []
+        self._friends_online = None
         self.tree.delete(*self.tree.get_children())
         self.server_label.config(text="")
         self.count_label.config(text="")
         self._show_welcome()
+
+    def _on_visibility(self, e):
+        if e.widget is self:
+            self._minimized = self.state() in ("iconic", "withdrawn")
+
+    def _build_notify_tab(self):
+        tab = ttk.Frame(self.nb, padding=10)
+        self.nb.add(tab, text="Értesítés")
+        self.notify_on = tk.BooleanVar(
+            value=bool(self.settings.get("notify_on")))
+        self.notify_interval = tk.IntVar(
+            value=int(self.settings.get("notify_interval", 30)))
+        ttk.Checkbutton(
+            tab, text="Szóljon, ha egy figyelt haver feljön a szerverre",
+            variable=self.notify_on, command=self._notify_save).pack(
+            anchor="w")
+        ttk.Label(tab, style="Muted.TLabel", wraplength=600, justify="left",
+                  text="Ehhez a programnak csatlakozva kell lennie arra a "
+                       "szerverre, amelyiken figyelsz (válaszd ki fent a "
+                       "listából, majd Csatlakozás). Minimalizálva is figyel, "
+                       "és ilyenkor ritkábban kérdez le, hogy alig terhelje a "
+                       "gépet. A legjobb a lopakodó mód + automatikus "
+                       "csatlakozás a profilnál.").pack(anchor="w",
+                                                        pady=(2, 10))
+        body = ttk.Frame(tab)
+        body.pack(fill="both", expand=True)
+        lf = ttk.LabelFrame(body, text="Figyelt haverok", padding=8)
+        lf.pack(side="left", fill="both", expand=True)
+        self.friend_list = tk.Listbox(lf, height=12, exportselection=False)
+        self.friend_list.pack(fill="both", expand=True)
+        btns = ttk.Frame(lf)
+        btns.pack(fill="x", pady=(6, 0))
+        ttk.Button(btns, text="A fent lévőkből…",
+                   command=self._friend_add_online).pack(side="left")
+        ttk.Button(btns, text="Név szerint…",
+                   command=self._friend_add_name).pack(side="left", padx=4)
+        ttk.Button(btns, text="Törlés",
+                   command=self._friend_remove).pack(side="left")
+        side = ttk.Frame(body, padding=(14, 0))
+        side.pack(side="left", fill="y")
+        ttk.Label(side, text="Ellenőrzés minimalizálva (mp):").pack(anchor="w")
+        ttk.Spinbox(side, from_=10, to=600, width=6,
+                    textvariable=self.notify_interval,
+                    command=self._notify_save).pack(anchor="w", pady=(0, 10))
+        ttk.Button(side, text="Teszt értesítés", command=lambda: self._notify(
+            "TS Admin", "Így néz ki az értesítés.")).pack(anchor="w")
+        ttk.Button(side, text="Kis méret (háttérben figyel)",
+                   command=self.iconify).pack(anchor="w", pady=(10, 0))
+        self._refresh_friend_list()
+
+    def _refresh_friend_list(self):
+        self.friend_list.delete(0, "end")
+        for f in self.watch:
+            suffix = "" if f.get("uid") else "   (név szerint)"
+            self.friend_list.insert("end", f.get("name", "?") + suffix)
+
+    def _notify_save(self):
+        self.settings["notify_on"] = bool(self.notify_on.get())
+        try:
+            self.settings["notify_interval"] = max(
+                10, int(self.notify_interval.get()))
+        except (tk.TclError, ValueError):
+            self.settings["notify_interval"] = 30
+        self.settings["watch"] = self.watch
+        save_settings(self.settings)
+
+    def _friend_add_online(self):
+        people = sorted(
+            (c for c in self.clients.values()
+             if c.get("client_type") != "1"),
+            key=lambda c: c.get("client_nickname", "").lower())
+        if not people:
+            messagebox.showinfo(
+                APP_NAME, "Most senki nem látszik fent. Csatlakozz a "
+                "szerverre (Élő nézet), vagy add hozzá név szerint.",
+                parent=self)
+            return
+        labels = [c.get("client_nickname", "") for c in people]
+        idx = self._pick_from("Kit figyeljek?", labels)
+        if idx is None:
+            return
+        c = people[idx]
+        self._friend_append(c.get("client_unique_identifier", ""),
+                            c.get("client_nickname", ""))
+
+    def _friend_add_name(self):
+        name = simpledialog.askstring(
+            APP_NAME, "A haver neve (pontosan, ahogy a szerveren látszik):",
+            parent=self)
+        if name and name.strip():
+            self._friend_append("", name.strip())
+
+    def _friend_append(self, uid, name):
+        new = {"uid": uid, "name": name}
+        if any(friend_key(f) == friend_key(new) for f in self.watch):
+            messagebox.showinfo(APP_NAME, f"'{name}' már a listán van.",
+                                parent=self)
+            return
+        self.watch.append(new)
+        self._notify_save()
+        self._refresh_friend_list()
+        self._friends_online = None  # ne szóljon rögtön a már fent lévőre
+
+    def _friend_remove(self):
+        sel = self.friend_list.curselection()
+        if not sel:
+            return
+        del self.watch[sel[0]]
+        self._notify_save()
+        self._refresh_friend_list()
+
+    def _pick_from(self, title, labels):
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.transient(self)
+        res = {"i": None}
+        ttk.Label(win, text=title, padding=8).pack(anchor="w")
+        lb = tk.Listbox(win, width=40, height=min(16, max(4, len(labels))))
+        lb.pack(fill="both", expand=True, padx=8)
+        for s_ in labels:
+            lb.insert("end", s_)
+        lb.selection_set(0)
+
+        def ok():
+            sel = lb.curselection()
+            res["i"] = sel[0] if sel else None
+            win.destroy()
+
+        row = ttk.Frame(win, padding=8)
+        row.pack(anchor="e")
+        ttk.Button(row, text="Hozzáadás", command=ok).pack(side="left")
+        ttk.Button(row, text="Mégse", command=win.destroy).pack(side="left",
+                                                                padx=4)
+        lb.bind("<Double-1>", lambda e: ok())
+        self.apply_theme_to(win)
+        win.grab_set()
+        self.wait_window(win)
+        return res["i"]
+
+    def _check_friends(self):
+        if not self.watch:
+            self._friends_online = None
+            return
+        clients = list(self.clients.values())
+        online = {}
+        for f in self.watch:
+            disp = friend_present(f, clients)
+            if disp:
+                online[friend_key(f)] = disp
+        prev = self._friends_online
+        self._friends_online = set(online)
+        if prev is None or not self.notify_on.get():
+            return
+        for key, disp in online.items():
+            if key not in prev:
+                self._notify("Haver online",
+                             f"{disp} feljött a szerverre.")
+
+    def _notify(self, title, msg):
+        try:
+            self.bell()
+        except tk.TclError:
+            pass
+        if notify_windows(title, msg):
+            return
+        self._tk_toast(title, msg)
+
+    def _tk_toast(self, title, msg):
+        t = THEMES.get(self.theme_name, THEMES["light"])
+        win = tk.Toplevel(self)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        frame = tk.Frame(win, bg=t["accent"], bd=0)
+        frame.pack(fill="both", expand=True)
+        inner = tk.Frame(frame, bg=t["field"], bd=0)
+        inner.pack(fill="both", expand=True, padx=2, pady=2)
+        tk.Label(inner, text=title, bg=t["field"], fg=t["fg"],
+                 font=("TkDefaultFont", 10, "bold"),
+                 anchor="w").pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(inner, text=msg, bg=t["field"], fg=t["fg"],
+                 wraplength=300, justify="left",
+                 anchor="w").pack(fill="x", padx=12, pady=(2, 10))
+        win.update_idletasks()
+        w, h = win.winfo_width(), win.winfo_height()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"+{sw - w - 20}+{sh - h - 60}")
+        for wdg in (win, frame, inner):
+            wdg.bind("<Button-1>", lambda e: win.destroy())
+        win.after(8000, lambda: win.winfo_exists() and win.destroy())
 
     def _build_welcome(self, parent):
         """Kezdőpanel az üres lista helyén: itt választod ki, mivel kezdesz."""
@@ -2549,6 +2803,7 @@ class App(tk.Tk):
                 return
             self.clients = {c["clid"]: c for c in res["clients"]}
             self.channels = res["channels"]
+            self._check_friends()
             if "server" in res:
                 self.server = res["server"]
                 self._render_server()
@@ -2576,6 +2831,11 @@ class App(tk.Tk):
             sec = max(3, int(self.interval.get()))
         except (tk.TclError, ValueError):
             sec = 5
+        if self._minimized:
+            try:
+                sec = max(sec, int(self.notify_interval.get()))
+            except (tk.TclError, ValueError, AttributeError):
+                sec = max(sec, 30)
         self.refresh_after = self.after(sec * 1000, self._refresh)
 
     def _client_status(self, c) -> str:
